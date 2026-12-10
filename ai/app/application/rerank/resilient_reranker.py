@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from app.application.dtos.search_dto import SearchIntent
 from app.application.llm.resilient_embedding_client import CircuitBreaker
 from app.application.rerank.ireranker import (
+    ERROR_MODEL_NOT_FOUND,
     ERROR_QUOTA_EXHAUSTED,
     RERANK_UNAVAILABLE,
     IReranker,
@@ -60,6 +61,14 @@ class ResilientReranker(IReranker):
                 self._breaker.open_for(self._quota_cooldown)
                 logger.warning(
                     "reranker %s allowance is exhausted; not reranking for %.0fs",
+                    self.version,
+                    self._quota_cooldown,
+                )
+            elif exc.code == ERROR_MODEL_NOT_FOUND:
+                self._breaker.open_for(self._quota_cooldown)
+                logger.error(
+                    "reranker %s is not served by its provider (404); check RERANKER_MODEL. "
+                    "Not reranking for %.0fs",
                     self.version,
                     self._quota_cooldown,
                 )

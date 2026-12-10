@@ -9,6 +9,7 @@ from app.application.rerank.hf_reranker import HuggingFaceReranker
 from app.application.rerank.ireranker import (
     ERROR_BAD_REQUEST,
     ERROR_MALFORMED,
+    ERROR_MODEL_NOT_FOUND,
     ERROR_QUOTA_EXHAUSTED,
     ERROR_RATE_LIMITED,
     ERROR_UNAUTHORIZED,
@@ -321,6 +322,7 @@ class TestErrorClassification:
             (403, "forbidden", ERROR_UNAUTHORIZED),
             (401, "", ERROR_UNAUTHORIZED),
             (400, "", ERROR_BAD_REQUEST),
+            (404, '{"error":{"message":"No endpoints found"}}', ERROR_MODEL_NOT_FOUND),
             (503, "", "provider_unavailable"),
         ],
     )
@@ -336,6 +338,7 @@ class TestErrorClassification:
         assert RerankError("x", code=ERROR_RATE_LIMITED).retryable
         assert not RerankError("x", code=ERROR_QUOTA_EXHAUSTED).retryable
         assert not RerankError("x", code=ERROR_UNAUTHORIZED).retryable
+        assert not RerankError("x", code=ERROR_MODEL_NOT_FOUND).retryable
 
 
 class TestResilience:
@@ -370,6 +373,24 @@ class TestResilience:
             result = await wrapped.rerank(intent(), [MOLASSES, BASKET], window=30)
             assert result.product_ids == [MOLASSES.product_id, BASKET.product_id]
         assert calls == 1, "a spent allowance must be probed once, not once per search"
+        assert wrapped.is_open
+
+    async def test_a_retired_model_stops_calling_the_provider_at_all(self):
+        calls = 0
+
+        class _Retired:
+            version = "retired-1"
+
+            async def rerank(self, intent, candidates, *, window):
+                nonlocal calls
+                calls += 1
+                raise RerankError("no endpoints", code=ERROR_MODEL_NOT_FOUND)
+
+        wrapped = ResilientReranker(_Retired(), settings())
+        for _ in range(5):
+            result = await wrapped.rerank(intent(), [MOLASSES, BASKET], window=30)
+            assert result.product_ids == [MOLASSES.product_id, BASKET.product_id]
+        assert calls == 1
         assert wrapped.is_open
 
     async def test_an_ordinary_failure_still_takes_the_configured_threshold(self):

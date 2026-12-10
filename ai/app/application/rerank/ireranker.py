@@ -15,6 +15,7 @@ ERROR_QUOTA_EXHAUSTED = "quota_exhausted"
 ERROR_UNAUTHORIZED = "unauthorized"
 ERROR_BAD_REQUEST = "bad_request"
 ERROR_UNAVAILABLE = "provider_unavailable"
+ERROR_MODEL_NOT_FOUND = "model_not_found"
 ERROR_MALFORMED = "malformed_response"
 
 RETRYABLE = frozenset({ERROR_RATE_LIMITED, ERROR_UNAVAILABLE})
@@ -43,6 +44,8 @@ def classify_http_error(exc: Exception, body: str = "") -> str:
         return ERROR_UNAUTHORIZED
     if status == 400:
         return ERROR_BAD_REQUEST
+    if status == 404:
+        return ERROR_MODEL_NOT_FOUND
     return ERROR_UNAVAILABLE
 
 
