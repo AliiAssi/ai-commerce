@@ -4,6 +4,7 @@ import Link from "next/link";
 import { QuickAdd } from "@/components/cart/add-to-bag";
 import { HeroMark } from "@/components/hero/hero-mark";
 import { JsonLd } from "@/components/seo/json-ld";
+import { HomeSnow } from "@/components/storefront/home-snow";
 import { LinkButton } from "@/components/ui/button";
 import { IndexRow } from "@/components/ui/links";
 import { Plate } from "@/components/ui/plate";
@@ -32,6 +33,7 @@ export default async function HomePage() {
   return (
     <>
       <JsonLd data={identitySchema()} />
+      <HomeSnow />
       <section className="relative -mx-4 mb-16 overflow-hidden border-b border-border px-4">
         <HeroMark className="-mx-4 h-64 [--mark-offset:0] [--mark-span:0.94] md:h-80 xl:absolute xl:inset-0 xl:mx-0 xl:h-auto xl:[--mark-offset:0.225] xl:[--mark-span:0.52]" />
         <div className="pointer-events-none relative pt-6 pb-16 *:pointer-events-auto md:pb-24 xl:pt-24">
