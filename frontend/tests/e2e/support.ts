@@ -22,6 +22,14 @@ export function cartBadge(page: Page): Locator {
   return page.getByRole("link", { name: /^Cart/ }).first();
 }
 
+/**
+ * A section that streams in is parked, hidden, for up to 0.3 s before it takes its placeholder's
+ * place, so for that moment the document holds both. The shopper only ever sees one of them.
+ */
+export function onScreen(locator: Locator): Locator {
+  return locator.filter({ visible: true });
+}
+
 export async function register(page: Page, email: string): Promise<void> {
   await page.goto("/register");
   await page.getByLabel("Email").fill(email);

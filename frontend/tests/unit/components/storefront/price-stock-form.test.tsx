@@ -70,6 +70,15 @@ describe("PriceStockForm", () => {
     expect(apply({ "Maximum price": "40" })).toMatchObject({ max_price: "40" });
   });
 
+  it("takes nothing in while the search may still replace it", () => {
+    form({ waiting: true });
+
+    expect(screen.getByLabelText("Minimum price")).toBeDisabled();
+    expect(screen.getByLabelText("Maximum price")).toBeDisabled();
+    expect(screen.getByLabelText("In stock only")).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Apply" })).toBeDisabled();
+  });
+
   it("applies the stock filter", () => {
     form();
     fireEvent.click(screen.getByLabelText("In stock only"));

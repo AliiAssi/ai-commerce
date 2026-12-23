@@ -39,20 +39,34 @@ interface HeaderSearchProps {
   assistant: boolean;
 }
 
+const FIELD = "search-field flex h-11 items-center rounded-el border border-border ps-3";
+const FIELD_ICON = "h-4.5 w-4.5 shrink-0 text-ink-muted";
+
 /**
  * Keyed by the address, so the field always says what the page under it is showing and never
  * keeps a term the shopper abandoned.
  *
  * Only the catalog has a query to read. Reading the URL anywhere else would turn the box on a
  * prerendered page into something the browser swaps out, under a shopper already typing in it.
+ * On the catalog that swap is unavoidable, so what stands in for the box takes no typing.
  */
 export function HeaderSearch(props: HeaderSearchProps) {
   const pathname = usePathname();
   if (pathname !== "/catalog") return <SearchBox key={pathname} {...props} />;
   return (
-    <Suspense fallback={<SearchBox {...props} />}>
+    <Suspense fallback={<EmptyField className={props.className} />}>
       <CatalogSearch {...props} />
     </Suspense>
+  );
+}
+
+function EmptyField({ className }: { className?: string }) {
+  return (
+    <div className={className} aria-hidden="true">
+      <div className={FIELD}>
+        <Icon name="search" className={FIELD_ICON} />
+      </div>
+    </div>
   );
 }
 
@@ -218,10 +232,10 @@ export function SearchBox({
       data-testid="search-box"
     >
       <div
-        className="search-field flex h-11 items-center rounded-el border border-border ps-3 transition-colors duration-fast hover:border-ink-faint"
+        className={cn(FIELD, "transition-colors duration-fast hover:border-ink-faint")}
         onClick={() => input.current?.focus()}
       >
-        <Icon name="search" className="h-4.5 w-4.5 shrink-0 text-ink-muted" />
+        <Icon name="search" className={FIELD_ICON} />
         <div className="relative ms-2.5 h-full min-w-0 flex-1 text-base md:text-field">
           <label className="sr-only" htmlFor={`${id}-q`}>
             {FIELD_LABEL}

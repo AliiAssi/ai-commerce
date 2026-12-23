@@ -1,5 +1,7 @@
 import { expect, test, type Page } from "@playwright/test";
 
+import { onScreen } from "./support";
+
 /**
  * Smart search, driven through the whole chain: browser → Next → web → ai → database.
  *
@@ -15,7 +17,8 @@ const box = (page: Page) => page.getByTestId("header-search");
 const panel = (page: Page) => page.getByTestId("search-panel");
 const underlined = (page: Page) =>
   page.getByTestId("search-box").locator(".search-ghost .marked");
-const chips = (page: Page) => page.getByTestId("search-reading");
+const chips = (page: Page) => onScreen(page.getByTestId("search-reading"));
+const sort = (page: Page) => onScreen(page.getByLabel("Sort products"));
 
 async function search(page: Page, query: string) {
   await page.goto(`/catalog?q=${encodeURIComponent(query)}`);
@@ -46,6 +49,16 @@ test.describe("search entry", () => {
     await page.goto("/catalog");
 
     await expect(box(page)).toHaveAttribute("dir", "auto");
+  });
+
+  test("the box arrives once and already filled, so no typing is ever swapped away", async ({
+    request,
+  }) => {
+    const html = await (await request.get("/catalog?q=soap")).text();
+    const boxes = html.match(/<input[^>]*data-testid="header-search"[^>]*>/g) ?? [];
+
+    expect(boxes).toHaveLength(1);
+    expect(boxes[0]).toContain('value="soap"');
   });
 
   test("the shopper's original query stays in the box", async ({ page }) => {
@@ -208,7 +221,7 @@ test.describe("interpreted filters", () => {
     await page.getByTestId("chip-origin").click();
     await expect(page).toHaveURL(/ignore_inferred=origin/);
 
-    await page.getByLabel("Sort products").selectOption("price_asc");
+    await sort(page).selectOption("price_asc");
 
     await expect(page).toHaveURL(/ignore_inferred=origin/);
     await expect(page).toHaveURL(/sort=price_asc/);
@@ -257,7 +270,7 @@ test.describe("interpreted filters", () => {
   test("clearing the search keeps the filters the shopper chose", async ({ page }) => {
     await page.goto("/catalog?q=soap&max_price=30");
 
-    await page.getByTestId("clear-search").click();
+    await onScreen(page.getByTestId("clear-search")).click();
 
     await expect(page).not.toHaveURL(/[?&]q=/);
     await expect(page).toHaveURL(/max_price=30/);
@@ -287,27 +300,23 @@ test.describe("interpreted filters", () => {
 test.describe("relevance sorting", () => {
   test("relevance is offered only when a query is active", async ({ page }) => {
     await page.goto("/catalog");
-    await expect(page.getByLabel("Sort products").locator("option")).not.toContainText([
-      "Best match",
-    ]);
+    await expect(sort(page).locator("option")).not.toContainText(["Best match"]);
 
     await search(page, "olive oil");
-    await expect(
-      page.getByLabel("Sort products").locator('option[value="relevance"]'),
-    ).toHaveCount(1);
+    await expect(sort(page).locator('option[value="relevance"]')).toHaveCount(1);
   });
 
   test("relevance is the default with a query, and stays out of the URL", async ({ page }) => {
     await search(page, "olive oil");
 
-    await expect(page.getByLabel("Sort products")).toHaveValue("relevance");
+    await expect(sort(page)).toHaveValue("relevance");
     expect(page.url()).not.toContain("sort=");
   });
 
   test("asking for the cheapest sorts by price", async ({ page }) => {
     await search(page, "cheapest soap");
 
-    await expect(page.getByLabel("Sort products")).toHaveValue("price_asc");
+    await expect(sort(page)).toHaveValue("price_asc");
     await expect(page.getByTestId("chip-sort")).toContainText("Lowest price first");
     const prices = await page
       .locator("article.plate .font-serif.tabular-nums")
@@ -319,7 +328,7 @@ test.describe("relevance sorting", () => {
   test("browsing defaults to newest", async ({ page }) => {
     await page.goto("/catalog");
 
-    await expect(page.getByLabel("Sort products")).toHaveValue("newest");
+    await expect(sort(page)).toHaveValue("newest");
   });
 
   test("an explicit sort reorders the matched set rather than the whole catalog", async ({
@@ -328,7 +337,7 @@ test.describe("relevance sorting", () => {
     await search(page, "olive oil");
     const matched = await plates(page).count();
 
-    await page.getByLabel("Sort products").selectOption("price_asc");
+    await sort(page).selectOption("price_asc");
 
     await expect(page).toHaveURL(/sort=price_asc/);
     await expect(page).toHaveURL(/q=/);

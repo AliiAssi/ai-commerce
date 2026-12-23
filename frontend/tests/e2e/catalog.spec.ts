@@ -34,6 +34,14 @@ test.describe("catalog", () => {
     await expect(plates(page)).toHaveCount(12);
   });
 
+  test("the sort is ready before the goods are", async ({ request }) => {
+    const html = await (await request.get("/catalog")).text();
+    const sorts = html.match(/<select[^>]*aria-label="Sort products"[^>]*>/g) ?? [];
+
+    expect(sorts).toHaveLength(1);
+    expect(sorts[0]).not.toContain('disabled=""');
+  });
+
   test("sorting actually reorders", async ({ page }) => {
     await page.goto("/catalog?sort=price_asc");
     const cheapest = await page

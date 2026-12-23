@@ -128,9 +128,13 @@ export default async function CatalogPage(props: { searchParams: Promise<RawPara
         </aside>
 
         <div className="min-w-0">
-          <Suspense fallback={<ToolbarWhileReading params={params} />}>
-            <Toolbar params={params} results={results} />
-          </Suspense>
+          {params.q ? (
+            <Suspense fallback={<SearchToolbarWhileReading params={params} />}>
+              <SearchToolbar params={params} results={results} />
+            </Suspense>
+          ) : (
+            <ShelfToolbar params={params} results={results} />
+          )}
 
           <StaleResults>
             <Suspense fallback={<PlateGridSkeleton />}>
@@ -211,6 +215,7 @@ function Filters({
       minPrice={params.minPrice}
       maxPrice={params.maxPrice}
       inStockOnly={params.inStockOnly}
+      waiting={Boolean(params.q)}
     />
   );
   if (!params.q) {
@@ -313,7 +318,41 @@ function sortHrefs(params: CatalogParams, results?: CatalogResults): Record<stri
   );
 }
 
-async function Toolbar({
+/** Nothing here waits for the goods, so the sort is usable from the first moment. */
+function ShelfToolbar({
+  params,
+  results,
+}: {
+  params: CatalogParams;
+  results: Promise<CatalogResults>;
+}) {
+  return (
+    <>
+      <div className={TOOLBAR}>
+        <Eyebrow tone="muted">
+          <CatalogHeading category={params.category} />
+        </Eyebrow>
+        <SortSelect value={params.sort ?? defaultSort(false)} hrefs={sortHrefs(params)} />
+      </div>
+      <Suspense fallback={null}>
+        <ChosenFilters params={params} results={results} />
+      </Suspense>
+    </>
+  );
+}
+
+async function ChosenFilters({
+  params,
+  results,
+}: {
+  params: CatalogParams;
+  results: Promise<CatalogResults>;
+}) {
+  const { chips } = await results;
+  return <ActiveFilters chips={chips} clearHref={catalogHref({ sort: params.sort })} />;
+}
+
+async function SearchToolbar({
   params,
   results,
 }: {
@@ -322,28 +361,6 @@ async function Toolbar({
 }) {
   const settled = await results;
   const { page, search, understanding, parts, chips, lang } = settled;
-  const hasQuery = Boolean(params.q);
-  const sort = (
-    <SortSelect
-      value={search?.effective_sort ?? params.sort ?? defaultSort(hasQuery)}
-      hrefs={sortHrefs(params, settled)}
-      hasQuery={hasQuery}
-    />
-  );
-
-  if (!hasQuery) {
-    return (
-      <>
-        <div className={TOOLBAR}>
-          <Eyebrow tone="muted">
-            <CatalogHeading category={params.category} />
-          </Eyebrow>
-          {sort}
-        </div>
-        <ActiveFilters chips={chips} clearHref={catalogHref({ sort: params.sort })} />
-      </>
-    );
-  }
 
   return (
     <div className={TOOLBAR}>
@@ -372,34 +389,32 @@ async function Toolbar({
         lang={lang}
         clearHref={catalogHref(clearsSearch(params))}
       />
-      {sort}
+      <SortSelect
+        value={search?.effective_sort ?? params.sort ?? defaultSort(true)}
+        hrefs={sortHrefs(params, settled)}
+        hasQuery
+      />
     </div>
   );
 }
 
-function ToolbarWhileReading({ params }: { params: CatalogParams }) {
-  const hasQuery = Boolean(params.q);
+function SearchToolbarWhileReading({ params }: { params: CatalogParams }) {
   const lang = guessLang(params.q);
   return (
     <div className={TOOLBAR}>
-      {hasQuery ? (
-        <SearchReading
-          label={copyFor(lang).searching}
-          chips={[]}
-          aside=""
-          lang={lang}
-          busy
-          clearHref={catalogHref(clearsSearch(params))}
-        />
-      ) : (
-        <Eyebrow tone="muted">
-          <CatalogHeading category={params.category} />
-        </Eyebrow>
-      )}
+      <SearchReading
+        label={copyFor(lang).searching}
+        chips={[]}
+        aside=""
+        lang={lang}
+        busy
+        clearHref={catalogHref(clearsSearch(params))}
+      />
       <SortSelect
-        value={params.sort ?? defaultSort(hasQuery)}
+        value={params.sort ?? defaultSort(true)}
         hrefs={sortHrefs(params)}
-        hasQuery={hasQuery}
+        hasQuery
+        waiting
       />
     </div>
   );
