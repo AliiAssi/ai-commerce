@@ -2,228 +2,58 @@ import type { Metadata } from "next";
 import { Suspense } from "react";
 
 import { QuickAdd } from "@/components/cart/add-to-bag";
-import { ActiveFilters, type ActiveFilter } from "@/components/storefront/active-filters";
+import { MarkedText } from "@/components/search/marked-text";
+import { ActiveFilters } from "@/components/storefront/active-filters";
 import {
   CatalogHeading,
-  CatalogNavProvider,
+  CatalogLink,
   CategoryLink,
   StaleResults,
 } from "@/components/storefront/catalog-nav";
-import { DegradedNotice, InferredChips } from "@/components/storefront/inferred-chips";
+import { PriceStockForm } from "@/components/storefront/price-stock-form";
+import { SearchNote, SearchReading } from "@/components/storefront/search-reading";
 import { SortSelect } from "@/components/storefront/sort-select";
-import { Button } from "@/components/ui/button";
 import { Pagination } from "@/components/ui/pagination";
-import { EmptyState } from "@/components/ui/panel";
 import { Plate } from "@/components/ui/plate";
 import {
   FilterRailSkeleton,
   PLATE_GRID,
+  PLATE_GRID_SIZES,
   PlateGridSkeleton,
   Skeleton,
 } from "@/components/ui/skeleton";
 import { Eyebrow } from "@/components/ui/typography";
-import { listCategories, listProducts } from "@/lib/api/catalog";
-import { ApiError } from "@/lib/api/client";
-import type { Category, ProductPage, SearchMetadata } from "@/lib/api/types";
-import { isDefaultSort, parseSort } from "@/lib/catalog-sort";
-import { copyDir, copyFor, copyLang, isFaultDegradation } from "@/lib/search-copy";
+import { listCategories } from "@/lib/api/catalog";
+import type { Category, InferredName } from "@/lib/api/types";
+import {
+  type CatalogParams,
+  catalogHref,
+  choose,
+  chooseSort,
+  clearsSearch,
+  countFilters,
+  one,
+  type RawParams,
+  readParams,
+  toQuery,
+} from "@/lib/catalog-params";
+import { type CatalogResults, loadCatalog } from "@/lib/catalog-results";
+import { defaultSort, sortsFor } from "@/lib/catalog-sort";
+import {
+  copyDir,
+  copyFor,
+  goodsLabel,
+  guessLang,
+  isFaultDegradation,
+  readingAside,
+  readingLabel,
+  wideningLabel,
+} from "@/lib/search-copy";
+import { effectiveValue, fitsOf, marksFor, understoodValues } from "@/lib/search-reading";
 import { categoryDescription, NO_INDEX, pageMetadata } from "@/lib/seo";
+import { aiEnabled } from "@/lib/store";
 
 export const revalidate = 300;
-
-const INFERRED_NAMES = new Set([
-  "category",
-  "origin",
-  "min_price",
-  "max_price",
-  "in_stock_only",
-  "sort",
-]);
-
-type RawParams = Record<string, string | string[] | undefined>;
-
-function one(value: string | string[] | undefined): string {
-  if (Array.isArray(value)) return value[0] ?? "";
-  return value ?? "";
-}
-
-/** §9.1: repeatable *and* comma-separated, with unknown names dropped rather than rejected. */
-function readIgnored(value: string | string[] | undefined): string[] {
-  const raw = Array.isArray(value) ? value : value ? [value] : [];
-  const names = raw
-    .flatMap((entry) => entry.split(","))
-    .map((entry) => entry.trim())
-    .filter((entry) => INFERRED_NAMES.has(entry));
-  return [...new Set(names)];
-}
-
-/**
- * §9.1's stale-bookmark rule applies to the price boxes too. The API answers a negative or
- * non-numeric bound with a 422, which reaches this server component as a thrown ApiError and
- * takes the whole page down — so an unusable bound is dropped here instead of being sent.
- * An impossible *range* survives this and is answered with an empty grid: see `isImpossibleRange`.
- */
-function readPrice(value: string | string[] | undefined): string {
-  const raw = one(value).trim();
-  if (!raw) return "";
-  const amount = Number(raw);
-  return Number.isFinite(amount) && amount >= 0 ? raw : "";
-}
-
-// Every filter lives in the URL, which is what makes the whole page cacheable and the rail's
-// active state impossible to desync from the grid.
-function readParams(raw: RawParams) {
-  const pageNumber = Number.parseInt(one(raw.page), 10);
-  const q = one(raw.q).trim();
-  return {
-    q,
-    category: one(raw.category).trim(),
-    origin: one(raw.origin).trim(),
-    minPrice: readPrice(raw.min_price),
-    maxPrice: readPrice(raw.max_price),
-    inStockOnly: one(raw.in_stock_only) === "true",
-    // The default is conditional on the query, so the query has to be read first.
-    sort: parseSort(one(raw.sort), Boolean(q)),
-    ignoreInferred: readIgnored(raw.ignore_inferred),
-    page: Number.isFinite(pageNumber) && pageNumber > 0 ? pageNumber : 1,
-  };
-}
-
-type Params = ReturnType<typeof readParams>;
-
-/**
- * Serialise the state every link has to carry.
- *
- * §5.3 requires `q`, explicit filters, inferred overrides and sort to survive pagination and
- * sorting. Anything omitted here is silently dropped from the shopper's search the moment they
- * turn a page — which is the bug this function exists to prevent.
- *
- * Category links are the one deliberate exception: see `clearsSearch`.
- */
-function toQuery(p: Params, omit: string[] = []): URLSearchParams {
-  const entries: Array<[string, string]> = [
-    ["q", p.q],
-    ["category", p.category],
-    ["origin", p.origin],
-    ["min_price", p.minPrice],
-    ["max_price", p.maxPrice],
-    ["in_stock_only", p.inStockOnly ? "true" : ""],
-    ["sort", isDefaultSort(p.sort, Boolean(p.q)) ? "" : p.sort],
-    ["ignore_inferred", p.ignoreInferred.join(",")],
-  ];
-  const query = new URLSearchParams();
-  for (const [key, value] of entries) {
-    if (value && !omit.includes(key)) query.set(key, value);
-  }
-  return query;
-}
-
-function catalogHref(query: URLSearchParams): string {
-  const qs = query.toString();
-  return qs ? `/catalog?${qs}` : "/catalog";
-}
-
-function clearsSearch(p: Params): Params {
-  return {
-    ...p,
-    q: "",
-    ignoreInferred: [],
-    sort: parseSort(p.sort === "relevance" ? "" : p.sort, false),
-  };
-}
-
-function isImpossibleRange(p: Params): boolean {
-  return Boolean(p.minPrice) && Boolean(p.maxPrice) && Number(p.minPrice) > Number(p.maxPrice);
-}
-
-function emptyPage(page: number): ProductPage {
-  return { items: [], total: 0, page, page_size: 12, pages: 0 };
-}
-
-/**
- * A filter combination the API refuses is a contradiction the shopper can see and undo — an
- * empty grid under their own chips, never a 500. The impossible range is caught here so the
- * request is not even made; the 422 arm covers whatever else the API decides is unusable.
- */
-async function loadProducts(params: Params): Promise<ProductPage> {
-  if (isImpossibleRange(params)) return emptyPage(params.page);
-  try {
-    return await listProducts({
-      q: params.q || undefined,
-      category: params.category || undefined,
-      origin: params.origin || undefined,
-      min_price: params.minPrice || undefined,
-      max_price: params.maxPrice || undefined,
-      in_stock_only: params.inStockOnly || undefined,
-      sort: params.sort,
-      page: params.page,
-      ignore_inferred: params.ignoreInferred,
-    });
-  } catch (error) {
-    if (error instanceof ApiError && error.isInvalidRequest) return emptyPage(params.page);
-    throw error;
-  }
-}
-
-function emptyStateFor(params: Params, search: SearchMetadata | undefined) {
-  const lang = copyLang(search?.language);
-  const copy = copyFor(lang);
-  // Only a *fault* earns the degraded wording. With smart search merely switched off, "try
-  // again shortly" would be advice that never comes true.
-  if (isFaultDegradation(search)) return { lang, ...copy.degradedEmpty };
-
-  const hasFilters =
-    Boolean(params.category || params.origin || params.minPrice || params.maxPrice) ||
-    params.inStockOnly ||
-    Object.keys(search?.inferred_filters ?? {}).length > 0;
-  return { lang, ...(hasFilters ? copy.tooNarrow : copy.noResults) };
-}
-
-/** The explicit filters in play, each with the URL that drops just that one. */
-function describeFilters(params: Params, categories: Category[]): ActiveFilter[] {
-  const without = (patch: Partial<Params>) => catalogHref(toQuery({ ...params, ...patch }));
-  const chips: ActiveFilter[] = [];
-
-  if (params.category) {
-    const known = categories.find((c) => c.slug === params.category);
-    chips.push({
-      name: "category",
-      label: known?.name ?? params.category.replaceAll("-", " "),
-      href: without({ category: "" }),
-    });
-  }
-  if (params.origin) {
-    chips.push({ name: "origin", label: params.origin, href: without({ origin: "" }) });
-  }
-  if (params.minPrice) {
-    chips.push({
-      name: "min_price",
-      label: `Over $${params.minPrice}`,
-      href: without({ minPrice: "" }),
-    });
-  }
-  if (params.maxPrice) {
-    chips.push({
-      name: "max_price",
-      label: `Under $${params.maxPrice}`,
-      href: without({ maxPrice: "" }),
-    });
-  }
-  if (params.inStockOnly) {
-    chips.push({
-      name: "in_stock_only",
-      label: "In stock",
-      href: without({ inStockOnly: false }),
-    });
-  }
-  return chips;
-}
-
-function countFilters(p: Params): number {
-  return [p.category, p.origin, p.minPrice, p.maxPrice, p.inStockOnly ? "y" : ""].filter(
-    Boolean,
-  ).length;
-}
 
 /**
  * A category is the page worth ranking, so it keeps its query in the canonical; sort, paging
@@ -254,28 +84,22 @@ export async function generateMetadata(props: {
           "Browse every shelf of Lebanese goods: olive oil and za'atar, the mouneh pantry, coffee and sweets, ceramics, soap, textiles, cedar woodwork, glass and copper.",
         path: "/catalog",
       });
-  return one(raw.q).trim() ? { ...metadata, robots: NO_INDEX } : metadata;
+  const q = one(raw.q).trim();
+  return q ? { ...metadata, title: q, robots: NO_INDEX } : metadata;
 }
 
 export default async function CatalogPage(props: { searchParams: Promise<RawParams> }) {
   const params = readParams(await props.searchParams);
-  const hasQuery = Boolean(params.q);
-
-  const products = loadProducts(params);
   const categories = listCategories();
-
-  const filterCount = countFilters(params);
+  const results = loadCatalog(params, categories);
 
   return (
-    <CatalogNavProvider category={params.category}>
-      <div className="mb-10 flex items-baseline justify-between gap-6">
-        <h1 className="font-serif text-4xl tracking-tight">Catalog</h1>
-        <Suspense fallback={<Skeleton className="h-3 w-20" />}>
-          <TotalCount products={products} />
-        </Suspense>
-      </div>
+    <>
+      <Suspense fallback={<HeadingWhileReading params={params} />}>
+        <Heading params={params} results={results} />
+      </Suspense>
 
-      <div className="grid gap-12 lg:grid-cols-[13rem_1fr] lg:items-start">
+      <div className="grid gap-8 lg:grid-cols-[13rem_1fr] lg:items-start lg:gap-12">
         {/* CSS can hide content but cannot reveal a closed <details>, so the desktop rail is a
             second always-open copy of the same panel rather than a media query on this one. */}
         <details
@@ -285,21 +109,14 @@ export default async function CatalogPage(props: { searchParams: Promise<RawPara
           <summary className="cursor-pointer list-none text-sm font-medium text-ink marker:hidden [&::-webkit-details-marker]:hidden">
             <span className="inline-flex items-center gap-1.5">
               Filters
-              {filterCount > 0 && (
-                <span className="rounded-full bg-brand px-1.5 text-xs text-surface">
-                  {filterCount}
-                </span>
-              )}
+              <FilterCount count={countFilters(params)} />
               <span aria-hidden="true" className="text-ink-faint">
                 &darr;
               </span>
             </span>
           </summary>
           <div className="mt-6 flex flex-col gap-8">
-            <Suspense fallback={<FilterRailSkeleton />}>
-              <CategoryRail params={params} categories={categories} />
-            </Suspense>
-            <FilterForm params={params} hasQuery={hasQuery} />
+            <Filters params={params} categories={categories} results={results} />
           </div>
         </details>
 
@@ -307,74 +124,148 @@ export default async function CatalogPage(props: { searchParams: Promise<RawPara
           className="hidden flex-col gap-8 lg:sticky lg:top-24 lg:flex"
           data-testid="filters-rail"
         >
-          <Suspense fallback={<FilterRailSkeleton />}>
-            <CategoryRail params={params} categories={categories} />
-          </Suspense>
-          <FilterForm params={params} hasQuery={hasQuery} />
+          <Filters params={params} categories={categories} results={results} />
         </aside>
 
-        <div>
-          <div className="mb-8 flex items-baseline justify-between gap-4 border-b border-border pb-5">
-            <Eyebrow tone="muted">
-              <CatalogHeading category={params.category} />
-            </Eyebrow>
-            <SortSelect
-              value={params.sort}
-              filters={toQuery(params, ["sort"]).toString()}
-              hasQuery={hasQuery}
-            />
-          </div>
-
-          {/* The shopper's own filters stay lit while results reload — they are the optimistic
-              signal. The inferred chips describe the results, so they dim with them. */}
-          <Suspense fallback={null}>
-            <ActiveFilterChips params={params} categories={categories} />
+        <div className="min-w-0">
+          <Suspense fallback={<ToolbarWhileReading params={params} />}>
+            <Toolbar params={params} results={results} />
           </Suspense>
 
           <StaleResults>
             <Suspense fallback={<PlateGridSkeleton />}>
-              <Results params={params} products={products} />
+              <Results params={params} results={results} />
             </Suspense>
           </StaleResults>
         </div>
       </div>
-    </CatalogNavProvider>
+    </>
   );
 }
 
-async function TotalCount({ products }: { products: Promise<ProductPage> }) {
-  const { total } = await products;
+const HEADING = "mb-9 flex flex-wrap items-baseline justify-between gap-x-6 gap-y-2";
+const TITLE =
+  "min-w-0 font-serif text-3xl leading-snug tracking-snug text-balance wrap-anywhere md:text-4xl";
+
+async function Heading({
+  params,
+  results,
+}: {
+  params: CatalogParams;
+  results: Promise<CatalogResults>;
+}) {
+  const { page, understanding, parts, lang } = await results;
+  const count = <Eyebrow tone="muted">{goodsLabel(page.total, lang)}</Eyebrow>;
+
+  if (!params.q) {
+    return (
+      <div className={HEADING}>
+        <h1 className={TITLE}>Catalog</h1>
+        {count}
+      </div>
+    );
+  }
   return (
-    <Eyebrow tone="muted">
-      {total} good{total === 1 ? "" : "s"}
-    </Eyebrow>
+    <div className={HEADING} dir={copyDir(lang)} lang={lang}>
+      <h1 className={TITLE} data-testid="search-title">
+        {understanding ? (
+          <MarkedText marks={marksFor(understanding.segments, parts)} />
+        ) : (
+          params.q
+        )}
+      </h1>
+      {count}
+    </div>
+  );
+}
+
+function HeadingWhileReading({ params }: { params: CatalogParams }) {
+  const lang = guessLang(params.q);
+  return (
+    <div className={HEADING} dir={copyDir(lang)} lang={lang}>
+      <h1 className={TITLE}>{params.q || "Catalog"}</h1>
+      <Skeleton className="h-3 w-20" />
+    </div>
+  );
+}
+
+function FilterCount({ count }: { count: number }) {
+  if (count === 0) return null;
+  return <span className="rounded-full bg-brand px-1.5 text-xs text-surface">{count}</span>;
+}
+
+function Filters({
+  params,
+  categories,
+  results,
+}: {
+  params: CatalogParams;
+  categories: Promise<Category[]>;
+  results: Promise<CatalogResults>;
+}) {
+  const chosenShelf = <CategoryRail params={params} categories={categories} />;
+  const chosenPrices = (
+    <PriceStockForm
+      params={params}
+      understood={{}}
+      minPrice={params.minPrice}
+      maxPrice={params.maxPrice}
+      inStockOnly={params.inStockOnly}
+    />
+  );
+  if (!params.q) {
+    return (
+      <>
+        <Suspense fallback={<FilterRailSkeleton />}>{chosenShelf}</Suspense>
+        {chosenPrices}
+      </>
+    );
+  }
+  // The search may understand a shelf or a price of its own; until it says so, the rail shows
+  // what the shopper picked.
+  return (
+    <>
+      <Suspense fallback={<FilterRailSkeleton />}>
+        <Suspense fallback={chosenShelf}>
+          <CategoryRail params={params} categories={categories} results={results} />
+        </Suspense>
+      </Suspense>
+      <Suspense fallback={chosenPrices}>
+        <UnderstoodPrices params={params} results={results} />
+      </Suspense>
+    </>
   );
 }
 
 async function CategoryRail({
   params,
   categories,
+  results,
 }: {
-  params: Params;
+  params: CatalogParams;
   categories: Promise<Category[]>;
+  results?: Promise<CatalogResults>;
 }) {
   const list = await categories;
+  const parts = results ? (await results).parts : [];
   const totalGoods = list.reduce((sum, c) => sum + c.product_count, 0);
+  const current = effectiveValue(params, parts, "category");
 
-  // A category link changes the category, drops the search term, and resets to page 1 — the
-  // last happens for free because `page` is never in `toQuery`'s output.
-  const railQuery = toQuery(clearsSearch(params), ["category"]);
-  const categoryHref = (slug?: string) => {
-    const query = new URLSearchParams(railQuery);
-    if (slug) query.set("category", slug);
-    return catalogHref(query);
-  };
+  // A category link changes the category, drops the search term, and resets to page 1.
+  const browsing = clearsSearch(params);
+  const categoryHref = (slug: string) => catalogHref({ ...browsing, category: slug });
 
   return (
     <div className="flex flex-col gap-2.5">
       <Eyebrow>Category</Eyebrow>
       <div className="flex flex-col">
-        <CategoryLink href={categoryHref()} slug="" name="Everything" count={totalGoods} />
+        <CategoryLink
+          href={categoryHref("")}
+          slug=""
+          name="Everything"
+          count={totalGoods}
+          current={current}
+        />
         {list.map((category) => (
           <CategoryLink
             key={category.id}
@@ -382,6 +273,7 @@ async function CategoryRail({
             slug={category.slug}
             name={category.name}
             count={category.product_count}
+            current={current}
           />
         ))}
       </div>
@@ -389,165 +281,244 @@ async function CategoryRail({
   );
 }
 
-async function ActiveFilterChips({
+async function UnderstoodPrices({
   params,
-  categories,
+  results,
 }: {
-  params: Params;
-  categories: Promise<Category[]>;
+  params: CatalogParams;
+  results: Promise<CatalogResults>;
 }) {
-  const list = await categories;
-  const clearAllHref = catalogHref(
-    toQuery(params, ["category", "origin", "min_price", "max_price", "in_stock_only"]),
+  const { parts } = await results;
+  return (
+    <PriceStockForm
+      params={params}
+      understood={understoodValues(parts)}
+      minPrice={effectiveValue(params, parts, "min_price")}
+      maxPrice={effectiveValue(params, parts, "max_price")}
+      inStockOnly={effectiveValue(params, parts, "in_stock_only") === "true"}
+    />
   );
-  // Clearing the term keeps the filters, which is the opposite of what a category link does —
-  // between them the shopper can drop either half of a search without losing the other.
-  const clearSearchHref = params.q ? catalogHref(toQuery(clearsSearch(params))) : null;
+}
+
+const TOOLBAR =
+  "mb-7 flex flex-wrap items-center justify-between gap-x-6 gap-y-3 border-b border-border pb-4";
+
+function sortHrefs(params: CatalogParams, results?: CatalogResults): Record<string, string> {
+  const understood = understoodValues(results?.parts ?? []);
+  return Object.fromEntries(
+    sortsFor(Boolean(params.q)).map(({ value }) => [
+      value,
+      catalogHref(chooseSort(params, understood, value)),
+    ]),
+  );
+}
+
+async function Toolbar({
+  params,
+  results,
+}: {
+  params: CatalogParams;
+  results: Promise<CatalogResults>;
+}) {
+  const settled = await results;
+  const { page, search, understanding, parts, chips, lang } = settled;
+  const hasQuery = Boolean(params.q);
+  const sort = (
+    <SortSelect
+      value={search?.effective_sort ?? params.sort ?? defaultSort(hasQuery)}
+      hrefs={sortHrefs(params, settled)}
+      hasQuery={hasQuery}
+    />
+  );
+
+  if (!hasQuery) {
+    return (
+      <>
+        <div className={TOOLBAR}>
+          <Eyebrow tone="muted">
+            <CatalogHeading category={params.category} />
+          </Eyebrow>
+          {sort}
+        </div>
+        <ActiveFilters chips={chips} clearHref={catalogHref({ sort: params.sort })} />
+      </>
+    );
+  }
 
   return (
-    <ActiveFilters
-      filters={describeFilters(params, list)}
-      clearHref={clearAllHref}
-      searchTerm={params.q}
-      clearSearchHref={clearSearchHref}
-    />
+    <div className={TOOLBAR}>
+      <SearchReading
+        label={readingLabel(
+          {
+            query: params.q,
+            understood: parts.some((part) => part.state === "on"),
+            total: page.total,
+            mode: search?.mode,
+          },
+          lang,
+        )}
+        chips={chips}
+        aside={readingAside(
+          {
+            query: params.q,
+            leftover: understanding?.leftover ?? "",
+            unmatched: "",
+            total: search?.unmatched ? 0 : page.total,
+            mode: search?.mode,
+            hasParts: chips.length > 0,
+          },
+          lang,
+        )}
+        lang={lang}
+        clearHref={catalogHref(clearsSearch(params))}
+      />
+      {sort}
+    </div>
+  );
+}
+
+function ToolbarWhileReading({ params }: { params: CatalogParams }) {
+  const hasQuery = Boolean(params.q);
+  const lang = guessLang(params.q);
+  return (
+    <div className={TOOLBAR}>
+      {hasQuery ? (
+        <SearchReading
+          label={copyFor(lang).searching}
+          chips={[]}
+          aside=""
+          lang={lang}
+          busy
+          clearHref={catalogHref(clearsSearch(params))}
+        />
+      ) : (
+        <Eyebrow tone="muted">
+          <CatalogHeading category={params.category} />
+        </Eyebrow>
+      )}
+      <SortSelect
+        value={params.sort ?? defaultSort(hasQuery)}
+        hrefs={sortHrefs(params)}
+        hasQuery={hasQuery}
+      />
+    </div>
   );
 }
 
 async function Results({
   params,
-  products,
+  results,
 }: {
-  params: Params;
-  products: Promise<ProductPage>;
+  params: CatalogParams;
+  results: Promise<CatalogResults>;
 }) {
-  const result = await products;
-  const search = result.search;
-  const lang = copyLang(search?.language);
+  const settled = await results;
+  const { page, search, chips, lang } = settled;
+  const copy = copyFor(lang);
+  if (page.items.length === 0) return <NothingFits params={params} results={settled} />;
 
-  // §5.2.1: suppressing an inference keeps `q` and every other parameter untouched.
-  const hrefWithout = (name: string) =>
-    catalogHref(toQuery({ ...params, ignoreInferred: [...params.ignoreInferred, name] }));
-
+  const fits = params.q ? fitsOf(chips) : undefined;
   return (
     <>
-      <InferredChips search={search} lang={lang} hrefWithout={hrefWithout} />
-      {isFaultDegradation(search) && result.items.length > 0 && <DegradedNotice lang={lang} />}
-
-      {result.items.length > 0 ? (
-        <>
-          <div className={PLATE_GRID}>
-            {result.items.map((product) => (
-              <Plate
-                key={product.id}
-                product={product}
-                quickAdd={<QuickAdd productId={product.id} productName={product.name} />}
-              />
-            ))}
-          </div>
-          <Pagination page={result.page} pages={result.pages} query={toQuery(params)} />
-        </>
-      ) : (
-        <CatalogEmptyState params={params} search={search} />
+      {isFaultDegradation(search) && (
+        <SearchNote lang={lang} testId="degraded-notice">
+          {copy.degradedNotice}
+        </SearchNote>
       )}
+      {search?.unmatched && (
+        <SearchNote lang={lang} testId="unmatched-note">
+          {copy.unmatchedNote(search.unmatched)}
+        </SearchNote>
+      )}
+      <div className={PLATE_GRID}>
+        {page.items.map((product) => (
+          <Plate
+            key={product.id}
+            product={product}
+            quickAdd={<QuickAdd productId={product.id} productName={product.name} />}
+            fits={fits}
+            sizes={PLATE_GRID_SIZES}
+          />
+        ))}
+      </div>
+      <Widen params={params} results={settled} className="mt-7" />
+      <Pagination page={page.page} pages={page.pages} query={toQuery(params)} />
     </>
   );
 }
 
-function FilterForm({ params, hasQuery }: { params: Params; hasQuery: boolean }) {
+const TEXT_LINK =
+  "inline-block border-b border-brand/40 py-0.5 text-sm text-brand transition-colors hover:border-brand rtl:text-field";
+
+/** The one condition that is keeping the most out, as a link to the search without it. */
+function Widen({
+  params,
+  results,
+  className,
+}: {
+  params: CatalogParams;
+  results: CatalogResults;
+  className?: string;
+}) {
+  const { page, search, parts, chips, lang } = results;
+  const widening = search?.widening;
+  if (!widening) return null;
+
+  const name: InferredName = widening.name;
+  const label = wideningLabel(widening, {
+    total: page.total,
+    label: chips.find((chip) => chip.name === name)?.label ?? "",
+    lang,
+  });
+  if (!label) return null;
+
   return (
-    <form action="/catalog" method="get" className="flex flex-col gap-5">
-      {params.category && <input type="hidden" name="category" value={params.category} />}
-      {params.origin && <input type="hidden" name="origin" value={params.origin} />}
-      {!isDefaultSort(params.sort, hasQuery) && (
-        <input type="hidden" name="sort" value={params.sort} />
-      )}
-      {params.ignoreInferred.length > 0 && (
-        <input type="hidden" name="ignore_inferred" value={params.ignoreInferred.join(",")} />
-      )}
-
-      <div className="flex flex-col gap-2.5">
-        <Eyebrow>Search</Eyebrow>
-        <input
-          type="search"
-          name="q"
-          dir="auto"
-          maxLength={200}
-          defaultValue={params.q}
-          placeholder="e.g. olive oil · زيت زيتون"
-          aria-label="Search the store · ابحث في المتجر"
-          className="w-full rounded-el border border-border bg-surface px-3 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-brand focus:outline-none"
-        />
-      </div>
-
-      <div className="flex flex-col gap-2.5">
-        <Eyebrow>Price</Eyebrow>
-        <div className="flex items-center gap-2">
-          <input
-            type="number"
-            name="min_price"
-            min="0"
-            step="0.01"
-            placeholder="Min"
-            aria-label="Minimum price"
-            defaultValue={params.minPrice}
-            className="w-full min-w-0 rounded-el border border-border bg-surface px-2.5 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-brand focus:outline-none"
-          />
-          <span aria-hidden="true" className="text-ink-faint">
-            –
-          </span>
-          <input
-            type="number"
-            name="max_price"
-            min="0"
-            step="0.01"
-            placeholder="Max"
-            aria-label="Maximum price"
-            defaultValue={params.maxPrice}
-            className="w-full min-w-0 rounded-el border border-border bg-surface px-2.5 py-2 text-sm text-ink placeholder:text-ink-faint focus:border-brand focus:outline-none"
-          />
-        </div>
-      </div>
-
-      <label className="flex items-center gap-2 text-sm text-ink-muted">
-        <input
-          type="checkbox"
-          name="in_stock_only"
-          value="true"
-          defaultChecked={params.inStockOnly}
-          className="rounded border-border text-brand focus:ring-brand"
-        />
-        In stock only
-      </label>
-
-      <div className="flex items-center gap-4">
-        <Button type="submit" size="sm">
-          Apply
-        </Button>
-        <a href="/catalog" className="text-sm text-ink-faint hover:text-brand">
-          Clear
-        </a>
-      </div>
-    </form>
+    <p className={className}>
+      <CatalogLink
+        href={catalogHref(choose(params, understoodValues(parts), name, ""))}
+        dir={copyDir(lang)}
+        lang={lang}
+        className={TEXT_LINK}
+        data-testid="widen"
+      >
+        {label}
+      </CatalogLink>
+    </p>
   );
 }
 
-function CatalogEmptyState({
-  params,
-  search,
-}: {
-  params: Params;
-  search: SearchMetadata | undefined;
-}) {
-  const state = emptyStateFor(params, search);
+function NothingFits({ params, results }: { params: CatalogParams; results: CatalogResults }) {
+  const { search, chips, lang } = results;
+  const copy = copyFor(lang);
+  const narrowed = chips.some((chip) => chip.on);
+  const title = isFaultDegradation(search)
+    ? copy.degradedEmpty
+    : !params.q
+      ? copy.tooFiltered
+      : narrowed
+        ? copy.tooNarrow
+        : { title: copy.nothingMatches.title(params.q), body: copy.nothingMatches.body };
+
   return (
-    <div dir={copyDir(state.lang)}>
-      <EmptyState
-        title={state.title}
-        body={state.body}
-        ctaLabel={copyFor(state.lang).browseEverything}
-        ctaHref="/catalog"
-      />
+    <div dir={copyDir(lang)} lang={lang} className="py-4" data-testid="nothing-fits">
+      <p className="font-serif text-2xl leading-snug wrap-anywhere">{title.title}</p>
+      <p className="mt-2 text-ink-muted">{title.body}</p>
+      <div className="mt-6 flex flex-wrap items-center gap-x-7 gap-y-3">
+        <Widen params={params} results={results} />
+        {params.q && !narrowed && (
+          <CatalogLink href={catalogHref({ q: copy.tryInstead })} className={TEXT_LINK}>
+            {copy.tryInstead}
+          </CatalogLink>
+        )}
+        {params.q && aiEnabled && (
+          <button type="button" className={TEXT_LINK} data-chat-open data-chat-draft={params.q}>
+            {copy.askAssistant}
+          </button>
+        )}
+        <CatalogLink href="/catalog" className={TEXT_LINK}>
+          {copy.browseEverything}
+        </CatalogLink>
+      </div>
     </div>
   );
 }

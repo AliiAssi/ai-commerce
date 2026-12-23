@@ -50,6 +50,7 @@ test.describe("header search", () => {
     // without a remount the abandoned term would sit there contradicting the results
     const box = page.getByTestId("header-search").first();
     await box.fill("something else entirely");
+    await box.press("Escape");
 
     await page
       .getByRole("navigation", { name: "The shelves" })

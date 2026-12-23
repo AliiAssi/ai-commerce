@@ -12,7 +12,7 @@ export function Eyebrow({
   return (
     <span
       className={cn(
-        "text-[0.6875rem] uppercase tracking-label",
+        "text-[0.6875rem] uppercase tracking-label rtl:text-field rtl:tracking-normal",
         tone === "muted" ? "text-ink-muted" : "text-ink-faint",
       )}
     >

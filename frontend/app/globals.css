@@ -55,8 +55,8 @@
   --radius-card: 2px;
 
   --font-serif:
-    "Newsreader", ui-serif, "Iowan Old Style", "Hoefler Text", "Palatino Linotype", Palatino,
-    Georgia, serif;
+    "Newsreader", "Markazi Text", ui-serif, "Iowan Old Style", "Hoefler Text",
+    "Palatino Linotype", Palatino, Georgia, serif;
   --font-sans:
     ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue",
     Arial, sans-serif;
@@ -70,6 +70,8 @@
   --tracking-mark: 0.22em;
   --text-display: clamp(2.75rem, 8vw, 5rem);
   --text-title: clamp(2rem, 4vw, 3rem);
+  --text-field: 0.9375rem;
+  --text-label: 0.8125rem;
 
   --ease-rise: cubic-bezier(0.16, 0.84, 0.28, 1);
   --ease-soft: cubic-bezier(0.2, 0.7, 0.2, 1);

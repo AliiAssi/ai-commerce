@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { listProducts } from "@/lib/api/catalog";
+import { interpretSearch, listProducts, suggestProducts } from "@/lib/api/catalog";
 
 type FetchMock = ReturnType<typeof vi.fn>;
 
@@ -106,5 +106,24 @@ describe("catalog query building", () => {
 
     expect(url.searchParams.has("origin")).toBe(false);
     expect(url.searchParams.has("in_stock_only")).toBe(false);
+  });
+});
+
+describe("asking while the shopper types", () => {
+  it("never goes through the search the analytics count", async () => {
+    await suggestProducts({ q: "soap", page_size: 4 });
+    expect(lastCall().url.pathname).toMatch(/\/search\/suggestions$/);
+
+    await interpretSearch({ q: "soap", ignore_inferred: ["origin"] });
+    expect(lastCall().url.pathname).toMatch(/\/search\/interpretation$/);
+    expect(lastCall().url.searchParams.get("ignore_inferred")).toBe("origin");
+  });
+
+  it("is never cached here, and stops when the shopper moves on", async () => {
+    const { signal } = new AbortController();
+    await suggestProducts({ q: "soap" }, signal);
+
+    expect(lastCall().init.cache).toBe("no-store");
+    expect(lastCall().init.signal).toBeInstanceOf(AbortSignal);
   });
 });

@@ -112,7 +112,12 @@ export function ChatWidget() {
 
   useEffect(() => {
     const onClick = (event: MouseEvent) => {
-      if ((event.target as Element | null)?.closest("[data-chat-open]")) openPanel();
+      const trigger = (event.target as Element | null)?.closest<HTMLElement>(
+        "[data-chat-open]",
+      );
+      if (!trigger) return;
+      if (trigger.dataset.chatDraft) setInput(trigger.dataset.chatDraft);
+      openPanel();
     };
     document.addEventListener("click", onClick);
     return () => document.removeEventListener("click", onClick);

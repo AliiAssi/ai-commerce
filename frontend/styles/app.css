@@ -125,6 +125,91 @@ textarea:focus-visible {
   }
 }
 
+/* A word the search understood. The dots are drawn in from the first letter by a cover of the
+   ground colour that slides away, which keeps the line whole when the words wrap. */
+.marked {
+  --cover: var(--mark-ground, rgb(var(--c-surface-alt)));
+  padding-bottom: var(--mark-drop);
+  background-image:
+    linear-gradient(var(--cover), var(--cover)),
+    radial-gradient(circle, rgb(var(--c-brand)) var(--mark-dot), transparent var(--mark-edge));
+  background-position:
+    100% 100%,
+    0 100%;
+  background-repeat: no-repeat, repeat-x;
+  background-size:
+    0 var(--mark-size),
+    var(--mark-pitch) var(--mark-size);
+  animation: mark-in var(--motion-base) var(--ease-soft);
+}
+.marked:dir(rtl) {
+  background-position:
+    0 100%,
+    100% 100%;
+}
+@keyframes mark-in {
+  from {
+    background-size:
+      100% var(--mark-size),
+      var(--mark-pitch) var(--mark-size);
+  }
+}
+.struck {
+  color: rgb(var(--c-ink-muted));
+  text-decoration: line-through 2px rgb(var(--c-clay));
+}
+
+.search-field {
+  --mark-ground: rgb(var(--c-surface-alt));
+  background: var(--mark-ground);
+}
+.search-field:focus-within {
+  --mark-ground: rgb(var(--c-surface));
+  border-color: rgb(var(--c-brand));
+}
+/* the whole field shows the focus, not a second box around the words inside it */
+.search-field input:focus-visible {
+  outline: none;
+}
+.search-ghost {
+  line-height: 2.625rem;
+}
+.search-ghost .marked {
+  padding-bottom: 0.2em;
+}
+.search-panel {
+  --mark-ground: rgb(var(--c-surface));
+  animation: panel-in var(--motion-fast) var(--ease-soft);
+}
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateY(-0.375rem);
+  }
+}
+.scrim {
+  animation: scrim-in var(--motion-fast) ease-out;
+}
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+.search-mark[data-busy] circle {
+  animation: mark-dot var(--motion-loop) linear infinite;
+  animation-delay: calc(var(--i) * 120ms);
+}
+@keyframes mark-dot {
+  0%,
+  60%,
+  100% {
+    opacity: 1;
+  }
+  30% {
+    opacity: 0.15;
+  }
+}
+
 .skeleton {
   animation: skeleton-pulse var(--motion-slow) ease-in-out infinite;
 }

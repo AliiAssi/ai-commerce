@@ -19,6 +19,7 @@
     "test:e2e:stack": "./scripts/e2e-stack.sh"
   },
   "dependencies": {
+    "@fontsource-variable/markazi-text": "^5.3.1",
     "@vercel/analytics": "^2.0.1",
     "dompurify": "^3.4.12",
     "falling-snow": "1.0.0",

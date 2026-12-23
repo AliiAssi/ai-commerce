@@ -97,7 +97,7 @@ test.describe("catalog", () => {
   test("a search with no matches shows the empty state", async ({ page }) => {
     await page.goto("/catalog?q=zzzznotathing");
 
-    await expect(page.getByText("No matches for that search")).toBeVisible();
+    await expect(page.getByText("Nothing in the store fits “zzzznotathing”.")).toBeVisible();
     await expect(plates(page)).toHaveCount(0);
   });
 
@@ -109,7 +109,7 @@ test.describe("catalog", () => {
     const response = await page.goto("/catalog?min_price=30&max_price=20");
 
     expect(response?.status()).toBe(200);
-    await expect(page.getByText("Nothing matches all of those filters")).toBeVisible();
+    await expect(page.getByText("Nothing in the store fits all of that.")).toBeVisible();
     await expect(plates(page)).toHaveCount(0);
     await expect(page.getByTestId("active-chip-min_price")).toBeVisible();
     await expect(page.getByTestId("active-chip-max_price")).toBeVisible();

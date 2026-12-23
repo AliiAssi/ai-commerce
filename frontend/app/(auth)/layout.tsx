@@ -13,7 +13,7 @@ export const metadata: Metadata = { robots: NO_INDEX };
 export default function AuthLayout({ children }: { children: ReactNode }) {
   return (
     <>
-      <SiteHeader />
+      <SiteHeader assistant={false} />
       <main className="mx-auto w-full max-w-shell flex-1 px-4 py-10">{children}</main>
       <SiteFooter />
       <MenuDismiss />

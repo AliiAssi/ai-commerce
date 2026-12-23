@@ -7,6 +7,7 @@ import { Stars } from "./stars";
 import { Eyebrow } from "./typography";
 import { LOW_STOCK_AT } from "./badge";
 import type { Product } from "@/lib/api/types";
+import { cn } from "@/lib/cn";
 
 const TAG_BASE =
   "absolute left-2.5 top-2.5 rounded-el border bg-surface px-1.5 py-0.5 text-[0.625rem] uppercase tracking-label";
@@ -25,7 +26,18 @@ export function PlateTag({ stock }: { stock: number }) {
   return null;
 }
 
-export function Plate({ product, quickAdd }: { product: Product; quickAdd?: ReactNode }) {
+/** `fits` underlines the facts that answered a search, the way its words are underlined. */
+export function Plate({
+  product,
+  quickAdd,
+  fits,
+  sizes = "(min-width: 1280px) 22rem, (min-width: 640px) 45vw, 90vw",
+}: {
+  product: Product;
+  quickAdd?: ReactNode;
+  fits?: { origin: boolean; price: boolean };
+  sizes?: string;
+}) {
   return (
     /* RevealOnScroll owns this element's class and transition-delay from outside React. When
        a plate arrives inside a streamed Suspense boundary — the related shelf, or the catalog
@@ -46,7 +58,7 @@ export function Plate({ product, quickAdd }: { product: Product; quickAdd?: Reac
           <ProductImage
             src={product.image_url}
             alt={product.name}
-            sizes="(min-width: 1280px) 22rem, (min-width: 640px) 45vw, 90vw"
+            sizes={sizes}
             className="plate-art"
           />
         </Link>
@@ -60,9 +72,22 @@ export function Plate({ product, quickAdd }: { product: Product; quickAdd?: Reac
         {product.name}
       </Link>
       <Stars rating={product.rating_avg} count={product.review_count} />
-      <div className="mt-auto flex items-baseline justify-between gap-3 pt-1">
-        <Eyebrow>{product.origin ?? product.category_name}</Eyebrow>
-        <Price value={product.price} size="lg" />
+      <div className="mt-auto flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1 pt-1 sm:flex-nowrap">
+        {fits ? (
+          <span
+            className={cn(
+              "text-label text-ink-muted",
+              fits.origin && product.origin && "marked",
+            )}
+          >
+            {product.origin ?? product.category_name}
+          </span>
+        ) : (
+          <Eyebrow>{product.origin ?? product.category_name}</Eyebrow>
+        )}
+        <span className={cn(fits?.price && "marked")}>
+          <Price value={product.price} size="lg" />
+        </span>
       </div>
     </article>
   );

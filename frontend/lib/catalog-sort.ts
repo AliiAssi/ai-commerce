@@ -1,13 +1,13 @@
 import type { SortOption } from "@/lib/api/types";
 
 const BASE_SORTS: ReadonlyArray<{ value: SortOption; text: string }> = [
-  { value: "newest", text: "Sort · Newest" },
+  { value: "newest", text: "Newest" },
   { value: "rating", text: "Best rated" },
   { value: "price_asc", text: "Price, low to high" },
   { value: "price_desc", text: "Price, high to low" },
 ];
 
-const RELEVANCE = { value: "relevance" as const, text: "Sort · Relevance" };
+const RELEVANCE = { value: "relevance" as const, text: "Best match" };
 
 /** Sort options for a browse page — no query, so nothing to be relevant to. */
 export const SORTS = BASE_SORTS;

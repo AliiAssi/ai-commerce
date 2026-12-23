@@ -1,7 +1,9 @@
 import { cn } from "@/lib/cn";
 
 /** The catalog grid, shared so a skeleton cannot drift from the real thing. */
-export const PLATE_GRID = "grid grid-cols-1 gap-x-7 gap-y-10 sm:grid-cols-2 xl:grid-cols-3";
+export const PLATE_GRID =
+  "grid grid-cols-2 gap-x-4 gap-y-8 sm:gap-x-7 sm:gap-y-10 xl:grid-cols-3";
+export const PLATE_GRID_SIZES = "(min-width: 1280px) 22rem, 45vw";
 
 export function Skeleton({ className }: { className?: string }) {
   return <span className={cn("skeleton block rounded-el bg-surface-sunk", className)} />;

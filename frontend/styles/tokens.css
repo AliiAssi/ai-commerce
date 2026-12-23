@@ -32,6 +32,17 @@
     U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113,
     U+2C60-2C7F, U+A720-A7FF;
 }
+/* Newsreader has no Arabic. Markazi Text sits beside it, drawn up to the same optical size. */
+@font-face {
+  font-family: "Markazi Text";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  size-adjust: 116%;
+  src: url("../node_modules/@fontsource-variable/markazi-text/files/markazi-text-arabic-wght-normal.woff2")
+    format("woff2");
+  unicode-range: U+0600-06FF, U+0750-077F, U+0870-08FF, U+200C-200E, U+FB50-FDFF, U+FE70-FEFC;
+}
 
 :root {
   /* brand — olive/cedar. The one accent; everything else stays quiet. */
@@ -80,11 +91,19 @@
   /* layout */
   --container-max: 76rem;
 
+  /* the dotted line under words a search understood, and under the facts that answer them */
+  --mark-pitch: 5px;
+  --mark-size: 3px;
+  --mark-dot: 1.15px;
+  --mark-edge: 1.6px;
+  --mark-drop: 0.28em;
+
   /* motion — timings live here too, so nothing is hardcoded in a stylesheet */
   --motion-fast: 200ms;
   --motion-base: 400ms;
   --motion-slow: 700ms;
   --motion-plate: 900ms;
+  --motion-loop: 1100ms;
 }
 
 /* Dark: the OS preference. */

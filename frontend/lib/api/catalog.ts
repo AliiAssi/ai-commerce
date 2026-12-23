@@ -7,6 +7,7 @@ import type {
   Product,
   Review,
   ReviewEligibility,
+  SearchUnderstanding,
   SortOption,
 } from "./types";
 
@@ -24,15 +25,18 @@ export interface ProductSearch {
   ignore_inferred?: readonly string[];
 }
 
+function searchQuery({ ignore_inferred, ...rest }: ProductSearch) {
+  return {
+    ...rest,
+    ignore_inferred: ignore_inferred?.length ? ignore_inferred.join(",") : undefined,
+  };
+}
+
 export function listProducts(params: ProductSearch = {}) {
-  const { ignore_inferred, ...rest } = params;
   const searching = Boolean(params.q?.trim());
 
   return apiFetch<ProductPage>("/products", {
-    query: {
-      ...rest,
-      ignore_inferred: ignore_inferred?.length ? ignore_inferred.join(",") : undefined,
-    },
+    query: searchQuery(params),
     // §13: a search must not be served from the 300-second catalog cache. A cached search is
     // stale *and* invisible to analytics — the second search for the same words would never
     // reach the backend, so the zero-result and language reports would undercount exactly the
@@ -42,6 +46,24 @@ export function listProducts(params: ProductSearch = {}) {
     // §12 also forbids caching a degraded response as if it were healthy, which this satisfies
     // by construction: the degraded path only exists for searches.
     cache: searching ? NO_CACHE : CATALOG_CACHE,
+  });
+}
+
+/** A few matches while the shopper is still typing. Not a search, so analytics never see it. */
+export function suggestProducts(params: ProductSearch, signal?: AbortSignal) {
+  return apiFetch<ProductPage>("/search/suggestions", {
+    query: searchQuery(params),
+    cache: NO_CACHE,
+    signal,
+  });
+}
+
+/** How the words would be read, without searching. Null when the store is not reading them. */
+export function interpretSearch(params: ProductSearch, signal?: AbortSignal) {
+  return apiFetch<SearchUnderstanding | null>("/search/interpretation", {
+    query: searchQuery(params),
+    cache: NO_CACHE,
+    signal,
   });
 }
 

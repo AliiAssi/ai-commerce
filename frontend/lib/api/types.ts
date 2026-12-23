@@ -178,6 +178,36 @@ export type DegradedReason =
 export type InferredName =
   "category" | "origin" | "min_price" | "max_price" | "in_stock_only" | "sort";
 
+/** `replaced`: the shopper picked a different value than the one their words asked for. */
+export type PartState = "on" | "off" | "replaced";
+
+export interface SearchSegment {
+  text: string;
+  names: InferredName[];
+}
+
+export interface UnderstoodPart {
+  name: InferredName;
+  value: string;
+  label: string;
+  label_ar: string;
+  state: PartState;
+}
+
+/** The query as the parser read it: joining the segments gives back exactly what was typed. */
+export interface SearchUnderstanding {
+  language: string;
+  segments: SearchSegment[];
+  parts: UnderstoodPart[];
+  leftover: string;
+}
+
+export interface SearchWidening {
+  name: InferredName;
+  /** Null when the count would only be an estimate. */
+  extra: number | null;
+}
+
 export interface SearchMetadata {
   query: string;
   /** Detected query language, which is what selects the language of search-specific copy. */
@@ -188,6 +218,11 @@ export interface SearchMetadata {
   /** name -> already-formatted display value, e.g. { origin: "Beirut", max_price: "30" }. */
   inferred_filters: Partial<Record<InferredName, string>>;
   ignored_inferred: string[];
+  /** Words nothing in the store matched, when the filters alone are what was served. */
+  unmatched?: string;
+  understanding?: SearchUnderstanding | null;
+  widening?: SearchWidening | null;
+  total_is_exact?: boolean;
   degraded: boolean;
   degraded_reason: DegradedReason | null;
 }

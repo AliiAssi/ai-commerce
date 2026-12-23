@@ -2,17 +2,18 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { Suspense } from "react";
 
 import { AccountMenu, CartBadge, MobileAccountLinks } from "./header-session";
-import { SearchForm } from "./search-form";
 import { ThemeToggle } from "./theme-toggle";
+import { HeaderSearch } from "@/components/search/search-box";
 import { Icon } from "@/components/ui/icon";
 import { NavLink } from "@/components/ui/links";
 import { cn } from "@/lib/cn";
 import { isNavActive, NAV_ITEMS, STORE_NAME } from "@/lib/store";
 
-export function SiteHeader() {
+const SEARCH = "order-last basis-full md:order-none md:flex-1 md:basis-0";
+
+export function SiteHeader({ assistant }: { assistant: boolean }) {
   const pathname = usePathname();
 
   return (
@@ -24,11 +25,11 @@ export function SiteHeader() {
         </p>
       </div>
 
-      <header className="sticky top-0 z-40 border-b border-border bg-surface/85 backdrop-blur">
-        <div className="mx-auto flex w-full max-w-shell items-center gap-5 px-4 py-4">
+      <header className="sticky top-0 z-40 border-b border-border bg-surface/85 backdrop-blur has-[.search-panel]:z-60">
+        <div className="mx-auto flex w-full max-w-shell flex-wrap items-center gap-x-5 gap-y-2.5 px-4 py-3 md:flex-nowrap lg:gap-x-7">
           <Link
             href="/"
-            className="me-auto font-serif text-xl tracking-mark whitespace-nowrap text-ink"
+            className="me-auto font-serif text-xl tracking-mark whitespace-nowrap text-ink md:me-0"
           >
             {STORE_NAME}
           </Link>
@@ -45,9 +46,7 @@ export function SiteHeader() {
             ))}
           </nav>
 
-          <Suspense fallback={null}>
-            <SearchForm className="hidden max-w-xs flex-1 md:block" />
-          </Suspense>
+          <HeaderSearch className={SEARCH} assistant={assistant} />
 
           <div className="flex items-center gap-1 sm:gap-2">
             <ThemeToggle />
@@ -100,10 +99,6 @@ export function SiteHeader() {
             </details>
           </div>
         </div>
-
-        <Suspense fallback={null}>
-          <SearchForm className="border-t border-border px-4 py-2 md:hidden" />
-        </Suspense>
       </header>
     </>
   );
