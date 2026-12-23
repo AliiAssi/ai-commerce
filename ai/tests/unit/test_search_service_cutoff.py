@@ -55,9 +55,20 @@ def smart_settings(**overrides) -> Settings:
 
 
 class FakeSearchRepository(ISearchRepository):
-    def __init__(self, product_ids: Sequence[int], *, total: int | None = None) -> None:
+    def __init__(
+        self,
+        product_ids: Sequence[int],
+        *,
+        total: int | None = None,
+        filters_only: bool = False,
+        without: dict[str, int] | None = None,
+    ) -> None:
         self.product_ids = list(product_ids)
         self.total = len(self.product_ids) if total is None else total
+        self.filters_only = filters_only
+        self.without = without or {}
+        self.widened: list[RetrievalRequest] = []
+        self.stored: list[str] = []
         self.page = 1
         self.page_size = 12
 
@@ -72,8 +83,13 @@ class FakeSearchRepository(ISearchRepository):
             semantic_hits=len(self.product_ids),
             trigram_hits=len(self.product_ids),
             semantic_used=True,
+            filters_only=self.filters_only,
             documents_used=True,
         )
+
+    async def totals_without(self, request, names):
+        self.widened.append(request)
+        return {name: total for name, total in self.without.items() if name in names}
 
     async def rerank_candidates(self, product_ids: Sequence[int]) -> list[RerankCandidate]:
         return [RerankCandidate(pid, f"product {pid}") for pid in product_ids]
@@ -81,8 +97,8 @@ class FakeSearchRepository(ISearchRepository):
     async def cached_query_vector(self, cache_key: str) -> QueryVectorDTO | None:
         return None
 
-    async def store_query_vector(self, *args: Any, **kwargs: Any) -> None:
-        return None
+    async def store_query_vector(self, cache_key: str, *args: Any, **kwargs: Any) -> None:
+        self.stored.append(cache_key)
 
     async def catalog_terms(self):  # pragma: no cover - not exercised here
         raise NotImplementedError
@@ -115,7 +131,12 @@ class StubReranker(IReranker):
         )
 
 
-def build(repository: FakeSearchRepository, reranker: IReranker, config: Settings) -> SearchService:
+def build(
+    repository: FakeSearchRepository,
+    reranker: IReranker,
+    config: Settings,
+    providers: EmbeddingProviders | None = None,
+) -> SearchService:
     aliases = load_aliases()
 
     @asynccontextmanager
@@ -130,7 +151,7 @@ def build(repository: FakeSearchRepository, reranker: IReranker, config: Setting
     return SearchService(
         parser=IntentParser(aliases),
         aliases=aliases,
-        providers=EmbeddingProviders(primary=None),
+        providers=providers or EmbeddingProviders(primary=None),
         reranker=reranker,
         coverage=IndexCoverage(),
         settings=config,
@@ -303,3 +324,55 @@ async def test_the_cutoff_can_be_switched_off_entirely():
 
     assert result.product_ids == [1, 2, 3, 4, 5]
     assert result.total == 5
+
+
+async def test_products_that_only_fit_the_filters_are_never_judged(config):
+    repository = FakeSearchRepository([1, 2, 3], filters_only=True)
+    service = build(repository, StubReranker([0.01, 0.01, 0.01]), config)
+
+    result = await service.search(SearchQuery(q="zzzznotathing under $40"))
+
+    assert result.product_ids == [1, 2, 3], "a judge would have emptied the shelf"
+    assert result.reranked is False
+
+
+async def test_words_that_matched_nothing_are_named():
+    repository = FakeSearchRepository([1, 2, 3], filters_only=True)
+    service = build(repository, StubReranker(None, outcome=RERANK_SKIPPED), smart_settings())
+
+    result = await service.search(SearchQuery(q="zzzznotathing under $40"))
+
+    assert result.mode == "filters_only"
+    assert result.unmatched == "zzzznotathing"
+    assert result.degraded is False
+
+
+async def test_they_are_named_without_a_model_too_but_as_a_degraded_answer(config):
+    repository = FakeSearchRepository([1, 2, 3], filters_only=True)
+    service = build(repository, StubReranker(None, outcome=RERANK_SKIPPED), config)
+
+    result = await service.search(SearchQuery(q="gift for my mother under $40"))
+
+    assert result.unmatched == "gift for my mother"
+    assert (result.mode, result.degraded) == ("lexical", True)
+
+
+async def test_a_search_made_only_of_filters_has_nothing_unmatched():
+    repository = FakeSearchRepository([1, 2, 3], filters_only=True)
+    service = build(repository, StubReranker(None, outcome=RERANK_SKIPPED), smart_settings())
+
+    result = await service.search(SearchQuery(q="soap under $40", ignore_inferred=("category",)))
+
+    assert result.unmatched == ""
+
+
+async def test_the_answer_describes_what_was_understood(config):
+    service = build(FakeSearchRepository([1]), StubReranker(None), config)
+
+    result = await service.search(SearchQuery(q="soap from Tripoli", ignore_inferred=("origin",)))
+
+    assert result.understanding is not None
+    assert [(part.name, part.state) for part in result.understanding.parts] == [
+        ("category", "on"),
+        ("origin", "off"),
+    ]

@@ -2,11 +2,14 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Sequence
 from dataclasses import replace
 from typing import NamedTuple
 
 from app.application.dtos.search_dto import (
     DegradedReason,
+    EffectiveFilters,
+    InferredName,
     QueryVectorDTO,
     RetrievalRequest,
     RetrievalResult,
@@ -14,6 +17,8 @@ from app.application.dtos.search_dto import (
     SearchMode,
     SearchQuery,
     SearchResultDTO,
+    Understanding,
+    Widening,
 )
 from app.application.iservices.isearch_service import ISearchService
 from app.application.llm.embedding_providers import EmbeddingProviders
@@ -22,11 +27,14 @@ from app.application.rerank.ireranker import (
     RERANK_SKIPPED,
     RERANK_UNAVAILABLE,
     IReranker,
+    RerankCandidate,
     RerankResult,
 )
+from app.application.search.allowance import MinuteAllowance
 from app.application.search.parser import IntentParser, resolve_filters
 from app.application.search.query_cache import query_cache_key
 from app.application.search.relevance import apply_cutoff, resolve_cutoff
+from app.application.search.understanding import describe
 from app.core.config import Settings
 from app.core.container import ScopeFactory, open_scope
 from app.core.index_state import IndexCoverage
@@ -41,6 +49,16 @@ class _QueryEmbedding(NamedTuple):
     vector: QueryVectorDTO | None
     failed: bool
     cache_key: str | None = None
+    skipped: bool = False
+
+
+class _Plan(NamedTuple):
+    intent: SearchIntent
+    filters: EffectiveFilters
+    understanding: Understanding
+
+
+_WIDENABLE: tuple[InferredName, ...] = ("origin", "max_price", "min_price", "in_stock_only")
 
 
 class SearchService(ISearchService):
@@ -61,16 +79,123 @@ class SearchService(ISearchService):
         self._coverage = coverage
         self._settings = settings
         self._scope_factory = scope_factory
+        self._suggest_allowance = MinuteAllowance(settings.SEARCH_SUGGEST_EMBEDS_PER_MINUTE)
 
-    async def search(self, query: SearchQuery) -> SearchResultDTO:
-        started = time.perf_counter()
-        intent = self._parser.parse(query.q)
-        filters = resolve_filters(
-            intent,
+    @property
+    def _judges_relevance(self) -> bool:
+        return bool(self._settings.RERANKER_PROVIDER)
+
+    def interpret(self, query: SearchQuery) -> Understanding:
+        return describe(
+            self._parser.parse(query.q),
             self._aliases,
             explicit=query.explicit,
             ignore_inferred=query.ignore_inferred,
         )
+
+    async def suggest(self, query: SearchQuery) -> SearchResultDTO:
+        started = time.perf_counter()
+        intent, filters, understanding = self._plan(query)
+        embedding = await self._query_vector(intent, allowance=self._suggest_allowance)
+
+        async with self._scope_factory() as scope:
+            repository = scope.resolve(ISearchRepository)
+            request = RetrievalRequest.of(
+                intent,
+                filters,
+                page=query.page,
+                page_size=query.page_size,
+                query_vector=embedding.vector,
+            )
+            result = await repository.retrieve(request)
+            widening = await self._widening(repository, request, result, intent)
+            await self._remember(repository, embedding, intent)
+
+        mode, degraded_reason = self._classify(
+            intent,
+            result,
+            embedding_failed=embedding.failed,
+            reranked=False,
+            rerank_outcome=RERANK_SKIPPED,
+        )
+        if embedding.skipped:
+            degraded_reason = None
+        logger.info(
+            "suggest q=%r mode=%s total=%d in %.0fms",
+            intent.original_query,
+            mode,
+            result.total,
+            (time.perf_counter() - started) * 1000,
+        )
+        return self._answer(
+            intent,
+            filters,
+            understanding,
+            result,
+            mode=mode,
+            degraded_reason=degraded_reason,
+            widening=widening,
+            total_is_exact=result.filters_only or not self._judges_relevance,
+        )
+
+    def _plan(self, query: SearchQuery) -> _Plan:
+        parsed = self._parser.parse(query.q)
+        filters = resolve_filters(
+            parsed,
+            self._aliases,
+            explicit=query.explicit,
+            ignore_inferred=query.ignore_inferred,
+        )
+        understanding = describe(
+            parsed,
+            self._aliases,
+            explicit=query.explicit,
+            ignore_inferred=query.ignore_inferred,
+        )
+        return _Plan(self._parser.focus(parsed, filters), filters, understanding)
+
+    async def _remember(
+        self, repository: ISearchRepository, embedding: _QueryEmbedding, intent: SearchIntent
+    ) -> None:
+        if embedding.cache_key is None or embedding.vector is None:
+            return
+        await repository.store_query_vector(
+            embedding.cache_key,
+            embedding.vector,
+            language=intent.language,
+            ttl_seconds=self._settings.SEARCH_QUERY_CACHE_TTL_SECONDS,
+        )
+
+    async def _widening(
+        self,
+        repository: ISearchRepository,
+        request: RetrievalRequest,
+        result: RetrievalResult,
+        intent: SearchIntent,
+    ) -> Widening | None:
+        """The one condition whose removal would add the most products, when few were found."""
+        unmatched = result.filters_only and bool(intent.leftover)
+        if result.total >= self._settings.SEARCH_WIDEN_BELOW or intent.wants_gift:
+            return None
+        if unmatched and result.total:
+            return None
+
+        names = list(_WIDENABLE)
+        if result.filters_only and not intent.leftover:
+            request = request.model_copy(update={"semantic_text": ""})
+            if not result.total:
+                names.append("category")
+
+        totals = await repository.totals_without(request, names)
+        best = max(names, key=lambda name: totals.get(name, 0))
+        extra = totals.get(best, 0) - result.total
+        if extra <= 0:
+            return None
+        return Widening(name=best, extra=None if self._judges_relevance else extra)
+
+    async def search(self, query: SearchQuery) -> SearchResultDTO:
+        started = time.perf_counter()
+        intent, filters, understanding = self._plan(query)
         logger.debug(
             "parse q=%r language=%s semantic=%r filters=%s sort=%s",
             intent.original_query,
@@ -87,25 +212,26 @@ class SearchService(ISearchService):
         retrieve_started = time.perf_counter()
         async with self._scope_factory() as scope:
             repository = scope.resolve(ISearchRepository)
-            result = await repository.retrieve(
-                RetrievalRequest(
-                    semantic_text=intent.semantic_text,
-                    normalized_query=intent.normalized_query,
-                    filters=filters,
-                    page=query.page,
-                    page_size=query.page_size,
-                    query_vector=embedding.vector,
-                )
+            request = RetrievalRequest.of(
+                intent,
+                filters,
+                page=query.page,
+                page_size=query.page_size,
+                query_vector=embedding.vector,
             )
-            candidates = await repository.rerank_candidates(result.product_ids)
+            result = await repository.retrieve(request)
+            candidates = (
+                []
+                if result.filters_only
+                else await repository.rerank_candidates(result.product_ids)
+            )
             retrieve_ms = (time.perf_counter() - retrieve_started) * 1000
-            if embedding.cache_key is not None and embedding.vector is not None:
-                await repository.store_query_vector(
-                    embedding.cache_key,
-                    embedding.vector,
-                    language=intent.language,
-                    ttl_seconds=self._settings.SEARCH_QUERY_CACHE_TTL_SECONDS,
-                )
+            widening = (
+                await self._widening(repository, request, result, intent)
+                if query.page == 1
+                else None
+            )
+            await self._remember(repository, embedding, intent)
 
         logger.info(
             "search retrieve q=%r legs sem=%d lex=%d trg=%d total=%d in %.0fms",
@@ -117,34 +243,7 @@ class SearchService(ISearchService):
             retrieve_ms,
         )
 
-        rerank_started = time.perf_counter()
-        if len(candidates) != len(result.product_ids):
-            rerank = RerankResult(result.product_ids, outcome=RERANK_SKIPPED)
-            logger.info(
-                "rerank skipped q=%r reason=missing_documents (%d of %d have text)",
-                query.q,
-                len(candidates),
-                len(result.product_ids),
-            )
-        else:
-            before = list(result.product_ids)
-            rerank = await self._reranker.rerank(
-                intent, candidates, window=self._settings.RERANKER_TOP_K
-            )
-            rerank_ms = (time.perf_counter() - rerank_started) * 1000
-            moved = sum(1 for a, b in zip(before, rerank.product_ids, strict=False) if a != b)
-            logger.info(
-                "rerank q=%r outcome=%s version=%s candidates=%d moved=%d in %.0fms",
-                intent.original_query,
-                rerank.outcome,
-                rerank.version,
-                len(candidates),
-                moved,
-                rerank_ms,
-            )
-            if moved:
-                logger.debug("rerank order %s -> %s", before[:8], rerank.product_ids[:8])
-
+        rerank = await self._rerank(intent, result, candidates)
         cutoff = resolve_cutoff(
             intent.language,
             floor_en=self._settings.RERANK_MIN_SCORE,
@@ -191,9 +290,73 @@ class SearchService(ISearchService):
             retrieve_ms,
             (time.perf_counter() - started) * 1000,
         )
-        return SearchResultDTO(
+        return self._answer(
+            intent,
+            filters,
+            understanding,
+            result,
             product_ids=outcome.product_ids,
             total=total,
+            mode=mode,
+            reranked=reranked,
+            degraded_reason=degraded_reason,
+            widening=None if outcome.dropped else widening,
+        )
+
+    async def _rerank(
+        self,
+        intent: SearchIntent,
+        result: RetrievalResult,
+        candidates: Sequence[RerankCandidate],
+    ) -> RerankResult:
+        before = result.product_ids
+        if result.filters_only:
+            return RerankResult(before, outcome=RERANK_SKIPPED)
+        if len(candidates) != len(before):
+            logger.info(
+                "rerank skipped q=%r reason=missing_documents (%d of %d have text)",
+                intent.original_query,
+                len(candidates),
+                len(before),
+            )
+            return RerankResult(before, outcome=RERANK_SKIPPED)
+
+        started = time.perf_counter()
+        rerank = await self._reranker.rerank(
+            intent, candidates, window=self._settings.RERANKER_TOP_K
+        )
+        moved = sum(1 for a, b in zip(before, rerank.product_ids, strict=False) if a != b)
+        logger.info(
+            "rerank q=%r outcome=%s version=%s candidates=%d moved=%d in %.0fms",
+            intent.original_query,
+            rerank.outcome,
+            rerank.version,
+            len(candidates),
+            moved,
+            (time.perf_counter() - started) * 1000,
+        )
+        if moved:
+            logger.debug("rerank order %s -> %s", before[:8], rerank.product_ids[:8])
+        return rerank
+
+    @staticmethod
+    def _answer(
+        intent: SearchIntent,
+        filters: EffectiveFilters,
+        understanding: Understanding,
+        result: RetrievalResult,
+        *,
+        mode: SearchMode,
+        degraded_reason: DegradedReason | None,
+        widening: Widening | None,
+        product_ids: list[int] | None = None,
+        total: int | None = None,
+        reranked: bool = False,
+        total_is_exact: bool = True,
+    ) -> SearchResultDTO:
+        return SearchResultDTO(
+            product_ids=result.product_ids if product_ids is None else product_ids,
+            total=result.total if total is None else total,
             page=result.page,
             page_size=result.page_size,
             query=intent.original_query,
@@ -203,6 +366,10 @@ class SearchService(ISearchService):
             effective_sort=filters.sort,
             inferred_filters=filters.inferred_filters,
             ignored_inferred=list(filters.ignored_inferred),
+            unmatched=intent.leftover if result.filters_only and intent.semantic_text else "",
+            understanding=understanding,
+            widening=widening,
+            total_is_exact=total_is_exact,
             degraded=degraded_reason is not None,
             degraded_reason=degraded_reason,
             parser_version=intent.parser_version,
@@ -210,7 +377,9 @@ class SearchService(ISearchService):
             ranker_version=RANKER_VERSION,
         )
 
-    async def _query_vector(self, intent: SearchIntent) -> _QueryEmbedding:
+    async def _query_vector(
+        self, intent: SearchIntent, *, allowance: MinuteAllowance | None = None
+    ) -> _QueryEmbedding:
         if not self._settings.SMART_SEARCH_ENABLED or not intent.semantic_text:
             return _QueryEmbedding(None, False)
         if not self._providers.any_configured:
@@ -239,6 +408,9 @@ class SearchService(ISearchService):
                 key[:12],
             )
             return _QueryEmbedding(cached.model_copy(update={"slot": slot}), False)
+
+        if allowance is not None and not allowance.spend():
+            return _QueryEmbedding(None, False, skipped=True)
 
         call_started = time.perf_counter()
         try:
@@ -294,6 +466,8 @@ class SearchService(ISearchService):
             return "lexical", "embedding_unavailable"
         if not result.semantic_used:
             return "lexical", "index_incomplete"
+        if result.filters_only:
+            return "filters_only", None
         if reranked:
             return "hybrid_reranked", None
         return "hybrid", ("reranker_unavailable" if rerank_outcome == RERANK_UNAVAILABLE else None)

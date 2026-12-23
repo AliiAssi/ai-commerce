@@ -11,6 +11,8 @@ from app.application.dtos.product_dto import (
     ProductDTO,
     ProductListDTO,
     SearchMode,
+    SearchUnderstandingDTO,
+    SearchWideningDTO,
     SortOption,
 )
 from app.presentation.schemas.common import Page
@@ -64,6 +66,10 @@ class SearchResponse(BaseModel):
     effective_sort: SortOption
     inferred_filters: dict[str, str]
     ignored_inferred: list[str]
+    unmatched: str
+    understanding: SearchUnderstandingDTO | None
+    widening: SearchWideningDTO | None
+    total_is_exact: bool
     degraded: bool
     degraded_reason: DegradedReason | None
 

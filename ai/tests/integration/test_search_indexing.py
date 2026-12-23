@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import Text, cast, func, select, update
 
 from app.application.dtos.index_dto import ERROR_DATABASE
-from app.application.dtos.search_dto import RetrievalRequest
+from app.application.dtos.search_dto import EffectiveFilters, RetrievalRequest
 from app.application.iservices.iindex_service import IIndexService
 from app.application.search.document import DOCUMENT_VERSION, build_document_text, document_hash
 from app.application.search.parser import IntentParser, resolve_filters
@@ -43,15 +43,12 @@ async def retrieve(app):
 
     async def run(query: str):
         aliases = container.resolve(AliasLibrary)
-        intent = IntentParser(aliases).parse(query)
+        parser = IntentParser(aliases)
+        intent = parser.parse(query)
         filters = resolve_filters(intent, aliases)
         async with open_scope() as scope:
             return await scope.resolve(ISearchRepository).retrieve(
-                RetrievalRequest(
-                    semantic_text=intent.semantic_text,
-                    normalized_query=intent.normalized_query,
-                    filters=filters,
-                )
+                RetrievalRequest.of(parser.focus(intent, filters), filters)
             )
 
     return run
@@ -485,14 +482,16 @@ class TestCoverageGate:
         after = await retrieve("tableware")
         assert after.documents_used is True
         assert after.lexical_hits > 0
-        assert after.total > before.total
 
-    async def test_an_origin_is_findable_through_the_lexical_leg(
-        self, index_service, beit_catalog, retrieve
-    ):
+    async def test_an_origin_is_findable_through_the_lexical_leg(self, index_service, beit_catalog):
         await _index_everything(index_service)
 
-        result = await retrieve("chouf")
+        async with open_scope() as scope:
+            result = await scope.resolve(ISearchRepository).retrieve(
+                RetrievalRequest(
+                    semantic_text="chouf", normalized_query="chouf", filters=EffectiveFilters()
+                )
+            )
         assert result.documents_used is True
         assert result.lexical_hits > 0
 

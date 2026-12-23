@@ -6,6 +6,7 @@ from app.application.search.normalizer import (
     detect_language,
     fold_for_matching,
     normalize,
+    raw_offsets,
     tokenize,
 )
 
@@ -109,3 +110,30 @@ class TestTokenize:
 
     def test_bare_punctuation_yields_nothing(self):
         assert tokenize("!!! ,. -") == []
+
+
+class TestRawOffsets:
+    @pytest.mark.parametrize(
+        ("raw", "word", "typed"),
+        [
+            ("soap from Tripoli", "tripoli", "Tripoli"),
+            ("  soap   from   Tripoli ", "tripoli", "Tripoli"),
+            ("مُتَوَفِّر الآن", "متوفر", "مُتَوَفِّر"),
+            ("تحت ٣٠ دولار", "30", "٣٠"),
+            ("صــــابون", "صابون", "صــــابون"),
+            ("Za’atar", "za'atar", "Za’atar"),
+        ],
+    )
+    def test_a_normalized_word_points_back_at_the_typed_one(self, raw: str, word: str, typed: str):
+        normalized = normalize(raw).normalized
+        offsets = raw_offsets(raw, normalized)
+        at = normalized.index(word)
+
+        assert offsets is not None
+        assert raw[offsets[at][0] : offsets[at + len(word) - 1][1]] == typed
+
+    def test_there_is_one_offset_per_normalized_character(self):
+        raw = "  Soap  from TRIPOLI, under ٣٠ "
+        normalized = normalize(raw).normalized
+
+        assert len(raw_offsets(raw, normalized) or ()) == len(normalized)

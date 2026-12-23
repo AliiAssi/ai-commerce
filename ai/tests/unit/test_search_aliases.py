@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from app.application.search.normalizer import detect_language
 from app.core.search_aliases import AliasError, load_aliases
 
 CATALOG_SLUGS = [
@@ -80,6 +81,18 @@ class TestShippedLexicon:
     def test_labels_are_human_readable(self, aliases):
         assert aliases.label_for_place("north-lebanon") == "North Lebanon"
         assert aliases.label_for_category("olive-oil") == "Olive Oil & Za'atar"
+
+    def test_every_label_has_an_arabic_name(self, aliases):
+        arabic = [
+            *(aliases.label_for_category(slug, arabic=True) for slug in aliases.categories),
+            *(aliases.label_for_place(key, arabic=True) for key in aliases.places),
+        ]
+
+        assert [label for label in arabic if detect_language(label) != "ar"] == []
+
+    def test_gift_words_country_words_and_small_talk_are_listed_in_both_languages(self, aliases):
+        for words in (aliases.quiet.gift, aliases.quiet.whole_country, aliases.quiet.filler):
+            assert {detect_language(alias.phrase) for alias in words} == {"en", "ar"}
 
 
 class TestCatalogValidation:

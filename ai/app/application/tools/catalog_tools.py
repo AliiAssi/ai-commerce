@@ -76,6 +76,7 @@ def _make_search_products(search: ISearchService | None):
             "degraded": result.degraded,
             "degraded_reason": result.degraded_reason,
             "inferred_filters": result.inferred_filters,
+            "unmatched": result.unmatched,
         }
         return _with_search_ref(payload, params)
 
@@ -131,8 +132,10 @@ def register_catalog_tools(registry: ToolRegistry, search: ISearchService | None
                 "\n"
                 "READING THE RESULT: the `search` object reports how the answer was produced. "
                 "`inferred_filters` is what was understood from the text \u2014 mention it if it "
-                "changes what the shopper sees. If `total` is 0, say so plainly and offer to "
-                "widen the search; do not invent products."
+                "changes what the shopper sees. When `unmatched` is not empty, those words "
+                "matched nothing and the items only fit the filters: tell the shopper so, and "
+                "never present the items as what they asked for. If `total` is 0, say so plainly "
+                "and offer to widen the search; do not invent products."
             ),
             params_model=ProductSearchParams,
             opens_own_scope=True,

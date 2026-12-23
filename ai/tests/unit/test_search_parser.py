@@ -94,9 +94,15 @@ class TestPriceParsing:
             Decimal(25),
         )
 
-    def test_contradictory_bounds_across_two_phrases_are_rejected(self, parser):
+    def test_contradictory_bounds_are_understood_but_never_applied(self, parser, aliases):
+        intent = parser.parse("over 40 and under 20")
+
+        assert (intent.inferred_min_price, intent.inferred_max_price) == (
+            Decimal(40),
+            Decimal(20),
+        )
         with pytest.raises(SearchValidationError):
-            parser.parse("over 40 and under 20")
+            resolve_filters(intent, aliases)
 
 
 class TestForeignCurrency:
@@ -448,3 +454,163 @@ class TestCompoundNounCategories:
 
     def test_a_weak_alias_still_does_not_filter_a_descriptive_query(self, parser):
         assert parser.parse("something for a Lebanese coffee ritual").inferred_category_slug is None
+
+
+class TestSegments:
+    @pytest.mark.parametrize(
+        "query",
+        [
+            "soap from Tripoli under $15",
+            "  Soap   from TRIPOLI,  under $15 ",
+            "زُجاج من الجنوب تحت ٥٠",
+            "صــــابون من طرابلس",
+            "Za’atar from the Bekaa",
+            "☕ coffee from Beirut 🎁",
+            "soap من طرابلس over $10",
+            "blorptang",
+            "ﷺ under $20",
+        ],
+    )
+    def test_the_segments_always_rebuild_what_was_typed(self, parser, query: str):
+        assert "".join(s.text for s in parser.parse(query).segments) == query
+
+    @pytest.mark.parametrize(
+        ("query", "marked"),
+        [
+            (
+                "soap from Tripoli under $15",
+                {"soap": ("category",), "Tripoli": ("origin",), "under $15": ("max_price",)},
+            ),
+            (
+                "  Soap   from TRIPOLI,  under $15 ",
+                {"Soap": ("category",), "TRIPOLI": ("origin",), "under $15": ("max_price",)},
+            ),
+            (
+                "زُجاج من الجنوب تحت ٥٠",
+                {"زُجاج": ("category",), "الجنوب": ("origin",), "تحت ٥٠": ("max_price",)},
+            ),
+            (
+                "cheapest ceramics between $20 and $30 in stock",
+                {
+                    "cheapest": ("sort",),
+                    "ceramics": ("category",),
+                    "between $20 and $30": ("min_price", "max_price"),
+                    "in stock": ("in_stock_only",),
+                },
+            ),
+            ("something sweet for guests", {}),
+        ],
+    )
+    def test_the_understood_words_are_marked(self, parser, query: str, marked: dict):
+        found = {s.text: s.names for s in parser.parse(query).segments if s.names}
+
+        assert found == marked
+
+
+class TestLeftover:
+    @pytest.mark.parametrize(
+        ("query", "leftover"),
+        [
+            ("soap from Tripoli under $15", ""),
+            ("something sweet from Tripoli", "sweet"),
+            ("copper coffee set under $20", "copper coffee set"),
+            ("gift for my mother", "gift for my mother"),
+            ("  a gift   from Beirut, please ", "gift"),
+            ("under $15", ""),
+        ],
+    )
+    def test_the_words_no_filter_accounts_for(self, parser, query: str, leftover: str):
+        assert parser.parse(query).leftover == leftover
+
+
+class TestFocus:
+    @pytest.fixture
+    def focus(self, parser, aliases):
+        def run(query: str, **kwargs):
+            intent = parser.parse(query)
+            return parser.focus(intent, resolve_filters(intent, aliases, **kwargs))
+
+        return run
+
+    @pytest.mark.parametrize(
+        ("query", "searched"),
+        [
+            ("soap from Tripoli under $15", "soap"),
+            ("something sweet from Tripoli", "something sweet"),
+            ("olive oil for frying under $25", "olive oil for frying"),
+            ("cheapest ceramics in stock", "ceramics"),
+            ("something for a Lebanese coffee ritual", "coffee ritual"),
+            ("something small to take home from Lebanon", "something small to take home"),
+            ("under $30", ""),
+            ("from the south of Lebanon", ""),
+            ("من جنوب لبنان", ""),
+            ("المنتجات المتوفرة فقط", ""),
+        ],
+    )
+    def test_only_the_words_that_describe_a_product_are_searched(
+        self, focus, query: str, searched: str
+    ):
+        assert focus(query).semantic_text == searched
+
+    def test_category_words_leave_once_that_category_is_switched_off(self, focus):
+        assert focus("soap from Tripoli", ignore_inferred=("category",)).semantic_text == ""
+
+    def test_category_words_leave_once_another_category_replaces_it(self, focus):
+        replaced = focus("soap under 20", explicit=ExplicitFilters(category_slug="ceramics"))
+
+        assert replaced.semantic_text == ""
+
+    def test_choosing_the_understood_category_again_changes_nothing(self, focus):
+        chosen = focus("soap under 20", explicit=ExplicitFilters(category_slug="soap-skincare"))
+
+        assert chosen.semantic_text == "soap"
+
+    def test_an_origin_that_is_switched_off_still_leaves_the_searched_text(self, focus):
+        assert focus("soap from Tripoli", ignore_inferred=("origin",)).semantic_text == "soap"
+
+    @pytest.mark.parametrize(
+        ("query", "keywords"),
+        [
+            ("gift for my mother", ""),
+            ("housewarming gift under $40", ""),
+            ("wedding present", ""),
+            ("هدية لأمي", ""),
+            ("copper gifts from Baalbek", "copper"),
+            ("a gift for someone who loves coffee", "coffee"),
+        ],
+    )
+    def test_a_gift_is_searched_by_meaning_and_never_by_the_word_gift(
+        self, focus, query: str, keywords: str
+    ):
+        focused = focus(query)
+
+        assert focused.wants_gift is True
+        assert focused.semantic_text
+        assert focused.keywords == keywords
+
+    def test_an_ordinary_search_is_not_a_gift_search(self, focus):
+        focused = focus("olive oil for frying")
+
+        assert focused.wants_gift is False
+        assert focused.keywords == "olive oil for frying"
+
+    @pytest.mark.parametrize(
+        ("query", "only_the_category"),
+        [
+            ("pottery from Beit Chabab", True),
+            ("some nice soap under $20", True),
+            ("olive oil for frying", False),
+            ("something sweet", False),
+            ("under $20", False),
+        ],
+    )
+    def test_it_knows_when_only_the_category_s_name_is_left(
+        self, focus, query: str, only_the_category: bool
+    ):
+        assert focus(query).names_category is only_the_category
+
+    def test_the_typed_words_survive_focusing(self, focus):
+        focused = focus("soap from Tripoli under $15")
+
+        assert focused.original_query == "soap from Tripoli under $15"
+        assert focused.normalized_query == "soap from tripoli under $15"

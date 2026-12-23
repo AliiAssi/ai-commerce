@@ -61,6 +61,9 @@ class _Repo(ISearchRepository):
     async def retrieve(self, request):  # pragma: no cover - not exercised here
         raise NotImplementedError
 
+    async def totals_without(self, request, names):  # pragma: no cover - not exercised here
+        raise NotImplementedError
+
     async def rerank_candidates(self, product_ids):  # pragma: no cover - not exercised here
         raise NotImplementedError
 

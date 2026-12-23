@@ -37,13 +37,14 @@ def classify_http_error(exc: Exception, body: str = "") -> str:
     if status == 402:
         return ERROR_QUOTA_EXHAUSTED
     if status == 429:
-        return ERROR_RATE_LIMITED
+        daily = "perday" in haystack or "per-day" in haystack
+        return ERROR_QUOTA_EXHAUSTED if daily else ERROR_RATE_LIMITED
     if status in (401, 403):
         if "insufficient_balance" in haystack or "insufficient account balance" in haystack:
             return ERROR_QUOTA_EXHAUSTED
         return ERROR_UNAUTHORIZED
     if status == 400:
-        return ERROR_BAD_REQUEST
+        return ERROR_UNAVAILABLE if "degraded function" in haystack else ERROR_BAD_REQUEST
     if status == 404:
         return ERROR_MODEL_NOT_FOUND
     return ERROR_UNAVAILABLE

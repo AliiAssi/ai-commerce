@@ -95,19 +95,16 @@ class Settings(DatabaseSettings):
 
     RERANKER_QUOTA_COOLDOWN_SECONDS: float = Field(default=900.0, gt=0)
 
-    # Calibrated 2026-08-01 against nvidia/llama-nemotron-rerank-vl-1b-v2 over the relevance
-    # corpus. English relevant scores bottom out at 0.0058 against a 0.0004-0.002 noise band;
-    # Arabic runs an order of magnitude lower (relevant min 0.0037, median 0.0361) and overlaps
-    # its own negatives, so its floor is looser and the gap rule does most of the cutting.
-    # Re-run scripts/calibrate_cutoff.py after changing RERANKER_MODEL — these do not transfer.
-    RERANK_MIN_SCORE: float = Field(default=0.005, ge=0.0, le=1.0)
-    RERANK_MIN_SCORE_AR: float = Field(default=0.003, ge=0.0, le=1.0)
+    # Calibrated against gemini-3.5-flash-lite, which rates 0-10 and treats 0-2 as unrelated.
+    # Re-run scripts/calibrate_cutoff.py after changing RERANKER_MODEL: floors do not transfer.
+    RERANK_MIN_SCORE: float = Field(default=0.25, ge=0.0, le=1.0)
+    RERANK_MIN_SCORE_AR: float = Field(default=0.25, ge=0.0, le=1.0)
     RERANK_GAP_RATIO: float = Field(default=0.35, ge=0.0, le=1.0)
 
     SEARCH_SEMANTIC_CANDIDATES: int = Field(default=100, ge=1, le=1000)
     SEARCH_LEXICAL_CANDIDATES: int = Field(default=100, ge=1, le=1000)
     SEARCH_TRIGRAM_CANDIDATES: int = Field(default=50, ge=0, le=1000)
-    SEARCH_TRIGRAM_THRESHOLD: float = Field(default=0.3, ge=0.0, le=1.0)
+    SEARCH_TRIGRAM_THRESHOLD: float = Field(default=0.33, ge=0.0, le=1.0)
     SEARCH_RRF_K: int = Field(default=60, ge=1)
     SEARCH_RRF_WEIGHT_SEMANTIC: float = Field(default=1.0, ge=0.0)
     SEARCH_RRF_WEIGHT_LEXICAL: float = Field(default=1.0, ge=0.0)
@@ -115,6 +112,8 @@ class Settings(DatabaseSettings):
     SEARCH_RELEVANCE_FLOOR: float = Field(default=0.0, ge=0.0)
 
     SEARCH_SEMANTIC_MIN_SIMILARITY: float = Field(default=0.645, ge=0.0, le=1.0)
+    SEARCH_GIFT_IDEAS: int = Field(default=12, ge=1, le=100)
+    SEARCH_GIFT_MARGIN: float = Field(default=0.03, ge=0.0, le=1.0)
 
     SEARCH_HNSW_EF_SEARCH: int = Field(default=100, ge=1, le=1000)
     SEARCH_HNSW_ITERATIVE_SCAN: str = Field(default="relaxed_order")
@@ -132,6 +131,9 @@ class Settings(DatabaseSettings):
     SEARCH_INDEX_BACKOFF_CAP_SECONDS: float = Field(default=300.0, gt=0)
     SEARCH_INDEX_SHUTDOWN_SECONDS: float = Field(default=10.0, gt=0)
     SEARCH_INDEX_MIN_COVERAGE: float = Field(default=0.95, ge=0.0, le=1.0)
+
+    SEARCH_SUGGEST_EMBEDS_PER_MINUTE: int = Field(default=30, ge=0)
+    SEARCH_WIDEN_BELOW: int = Field(default=5, ge=0)
 
     SEARCH_QUERY_CACHE_TTL_SECONDS: int = Field(default=86_400, ge=0)
     SEARCH_QUERY_CACHE_PRUNE_SECONDS: float = Field(default=3600.0, gt=0)

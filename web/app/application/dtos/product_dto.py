@@ -51,6 +51,31 @@ class ProductDTO(BaseModel):
     created_at: datetime
 
 
+class SearchSegmentDTO(BaseModel):
+    text: str
+    names: list[InferredName] = []
+
+
+class UnderstoodPartDTO(BaseModel):
+    name: InferredName
+    value: str
+    label: str
+    label_ar: str
+    state: Literal["on", "off", "replaced"] = "on"
+
+
+class SearchUnderstandingDTO(BaseModel):
+    language: str
+    segments: list[SearchSegmentDTO] = []
+    parts: list[UnderstoodPartDTO] = []
+    leftover: str = ""
+
+
+class SearchWideningDTO(BaseModel):
+    name: InferredName
+    extra: int | None = None
+
+
 class SearchMetadataDTO(BaseModel):
     """The additive `search` object in §9.2. Absent entirely for non-search requests."""
 
@@ -61,6 +86,10 @@ class SearchMetadataDTO(BaseModel):
     effective_sort: SortOption
     inferred_filters: dict[str, str] = {}
     ignored_inferred: list[str] = []
+    unmatched: str = ""
+    understanding: SearchUnderstandingDTO | None = None
+    widening: SearchWideningDTO | None = None
+    total_is_exact: bool = True
     degraded: bool = False
     # Always null when `degraded` is false, and never carries a provider name, exception text,
     # or status code (§9.2).

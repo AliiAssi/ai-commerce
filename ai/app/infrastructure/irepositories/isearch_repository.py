@@ -5,6 +5,7 @@ from collections.abc import Sequence
 
 from app.application.dtos.search_dto import (
     CatalogLexiconDTO,
+    InferredName,
     QueryVectorDTO,
     RetrievalRequest,
     RetrievalResult,
@@ -15,6 +16,11 @@ from app.application.rerank.ireranker import RerankCandidate
 class ISearchRepository(ABC):
     @abstractmethod
     async def retrieve(self, request: RetrievalRequest) -> RetrievalResult: ...
+
+    @abstractmethod
+    async def totals_without(
+        self, request: RetrievalRequest, names: Sequence[InferredName]
+    ) -> dict[InferredName, int]: ...
 
     @abstractmethod
     async def rerank_candidates(self, product_ids: Sequence[int]) -> list[RerankCandidate]: ...

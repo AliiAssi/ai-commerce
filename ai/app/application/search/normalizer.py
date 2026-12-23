@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Literal
 
@@ -46,14 +47,46 @@ class NormalizedQuery:
     language: Language
 
 
-def normalize(raw: str) -> NormalizedQuery:
+def _canonical(raw: str) -> str:
     text = unicodedata.normalize("NFKC", raw)
     text = text.translate(_APOSTROPHES)
     text = text.translate(_DIGITS)
     text = _ARABIC_MARKS.sub("", text)
-    text = text.casefold()
-    text = _WHITESPACE.sub(" ", text).strip()
+    return text.casefold()
+
+
+def normalize(raw: str) -> NormalizedQuery:
+    text = _WHITESPACE.sub(" ", _canonical(raw)).strip()
     return NormalizedQuery(original=raw.strip(), normalized=text, language=detect_language(text))
+
+
+def _clusters(raw: str) -> Iterator[tuple[int, int]]:
+    start = 0
+    for index in range(1, len(raw) + 1):
+        if index == len(raw) or not unicodedata.combining(raw[index]):
+            yield start, index
+            start = index
+
+
+def raw_offsets(raw: str, normalized: str) -> list[tuple[int, int]] | None:
+    """Where each character of `normalized` came from in `raw`, or None if it cannot be traced."""
+    chars: list[str] = []
+    spans: list[tuple[int, int]] = []
+    for start, end in _clusters(raw):
+        for char in _canonical(raw[start:end]):
+            if char.isspace():
+                if not chars:
+                    continue
+                if chars[-1] == " ":
+                    spans[-1] = (spans[-1][0], end)
+                    continue
+                char = " "
+            chars.append(char)
+            spans.append((start, end))
+    if chars and chars[-1] == " ":
+        chars.pop()
+        spans.pop()
+    return spans if "".join(chars) == normalized else None
 
 
 def fold_for_matching(text: str) -> str:

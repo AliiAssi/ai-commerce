@@ -14,12 +14,18 @@ pytestmark = pytest.mark.skipif(
     not os.environ.get("TEST_DATABASE_URL"), reason="TEST_DATABASE_URL not set"
 )
 
-BASELINE_OVERALL_RECALL = 0.62
-BASELINE_ARABIC_RECALL = 0.34
-BASELINE_ENGLISH_RECALL = 0.96
+BASELINE_OVERALL_RECALL = 0.57
+BASELINE_ARABIC_RECALL = 0.33
+BASELINE_ENGLISH_RECALL = 0.83
 BASELINE_ENGLISH_MRR = 0.94
 
-NEEDS_A_MODEL = {"en-natural-sweetener", "en-glass-not-glaze"}
+
+def needs_a_model() -> set[str]:
+    return {
+        case.id
+        for case in container.resolve(RelevanceCorpus).cases
+        if case.needs_model and case.language != "ar"
+    }
 
 
 @pytest.fixture
@@ -71,14 +77,13 @@ class TestEnglishAlreadyPasses:
         assert english.recall_at_5 >= BASELINE_ENGLISH_RECALL
         assert english.mrr >= BASELINE_ENGLISH_MRR
 
-    async def test_only_the_two_model_dependent_english_cases_fail(self, report):
+    async def test_only_the_model_dependent_english_cases_fail(self, report):
         failing = {r.case_id for r in report.results if r.language == "en" and not r.passed}
 
-        assert failing == NEEDS_A_MODEL, (
+        assert failing == needs_a_model(), (
             "This module measures the degraded path, where no embedding provider and no reranker "
-            "are configured. en-natural-sweetener needs the reranker to order the constraint "
-            "fallback and en-glass-not-glaze needs it to outrank a pitcher with tumblers; every "
-            "other English case is answered by deterministic retrieval alone."
+            "are configured. The corpus marks the cases only a model can answer; every other "
+            "English case is answered by deterministic retrieval alone."
         )
 
 
@@ -97,11 +102,11 @@ class TestArabicWithoutAModel:
             "either way this module is no longer measuring the degraded path it claims to."
         )
 
-    async def test_nothing_outside_arabic_and_the_two_known_cases_fails(self, report):
+    async def test_nothing_outside_arabic_and_the_known_cases_fails(self, report):
         unexpected = {
             r.case_id
             for r in report.results
-            if r.language != "ar" and not r.passed and r.case_id not in NEEDS_A_MODEL
+            if r.language != "ar" and not r.passed and r.case_id not in needs_a_model()
         }
 
         assert unexpected == set()

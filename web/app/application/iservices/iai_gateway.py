@@ -3,7 +3,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from app.application.dtos.ai_dto import ChatStreamHandle, RemoteSearchResult
-from app.application.dtos.product_dto import ProductSearchParams
+from app.application.dtos.product_dto import ProductSearchParams, SearchUnderstandingDTO
 
 
 class IAIGateway(ABC):
@@ -17,6 +17,12 @@ class IAIGateway(ABC):
     # the lexical fallback, so this never raises and never leaks a provider error (§12).
     @abstractmethod
     async def search(self, params: ProductSearchParams) -> RemoteSearchResult | None: ...
+
+    @abstractmethod
+    async def suggest(self, params: ProductSearchParams) -> RemoteSearchResult | None: ...
+
+    @abstractmethod
+    async def interpret(self, params: ProductSearchParams) -> SearchUnderstandingDTO | None: ...
 
     @abstractmethod
     async def warm(self) -> None: ...

@@ -17,11 +17,11 @@ from app.application.iservices.iindex_service import IIndexService
 from app.application.llm.embedding_providers import EmbeddingProviders
 from app.application.llm.iembedding_client import EmbeddingError
 from app.application.rerank.ireranker import IReranker, RerankCandidate
-from app.application.search.parser import IntentParser
+from app.application.search.parser import IntentParser, resolve_filters
 from app.core.config import get_settings
 from app.core.container import container, open_scope
 from app.core.registry import configure
-from app.core.search_aliases import load_aliases_or_exit
+from app.core.search_aliases import AliasLibrary, load_aliases_or_exit
 from app.infrastructure.irepositories.isearch_repository import ISearchRepository
 from tests.support.relevance import RelevanceCase, load_corpus_or_exit
 
@@ -46,24 +46,19 @@ async def _query_vector(intent, providers: EmbeddingProviders) -> QueryVectorDTO
 async def _score_case(
     case: RelevanceCase,
     parser: IntentParser,
+    aliases: AliasLibrary,
     reranker: IReranker,
     providers: EmbeddingProviders,
     catalog: dict[int, str],
 ) -> tuple[list[float], list[float]]:
-    intent = parser.parse(case.query)
+    parsed = parser.parse(case.query)
+    intent = parser.focus(parsed, resolve_filters(parsed, aliases))
     vector = await _query_vector(intent, providers)
     async with open_scope() as scope:
         repository = scope.resolve(ISearchRepository)
 
         result = await repository.retrieve(
-            RetrievalRequest(
-                semantic_text=intent.semantic_text,
-                normalized_query=intent.normalized_query,
-                filters=EffectiveFilters(),
-                page=1,
-                page_size=20,
-                query_vector=vector,
-            )
+            RetrievalRequest.of(intent, EffectiveFilters(), page_size=20, query_vector=vector)
         )
         candidates: list[RerankCandidate] = await repository.rerank_candidates(result.product_ids)
 
@@ -132,7 +127,7 @@ async def main() -> None:
     for case in corpus.cases:
         if case.language not in languages or not case.relevant:
             continue
-        hits, misses = await _score_case(case, parser, reranker, providers, catalog)
+        hits, misses = await _score_case(case, parser, aliases, reranker, providers, catalog)
         relevant.setdefault(case.language, []).extend(hits)
         irrelevant.setdefault(case.language, []).extend(misses)
 

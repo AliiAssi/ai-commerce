@@ -1,10 +1,11 @@
-version: 1
+version: 2
 
 weak_alias_max_extra_tokens: 1
 
 categories:
   olive-oil:
     label: Olive Oil & Za'atar
+    label_ar: زيت الزيتون والزعتر
     strong:
       en: [olive oil, olive-oil, extra virgin, virgin olive oil, za'atar, zaatar, zatar, zaater]
       ar: [زيت الزيتون, زيت زيتون, زعتر]
@@ -14,6 +15,7 @@ categories:
 
   pantry:
     label: Mouneh & Pantry
+    label_ar: مونة
     strong:
       en: [mouneh, mouneh & pantry, pantry, preserves, provisions, sweetener, natural sweetener]
       ar: [مونة, مؤونة, مونه]
@@ -23,6 +25,7 @@ categories:
 
   coffee-sweets:
     label: Coffee & Sweets
+    label_ar: قهوة وحلويات
     strong:
       en: [coffee & sweets, sweets, maamoul, baklava, pastries, confectionery, tea, herbal tea]
       ar: [حلويات, حلوى, معمول, بقلاوة, شاي, يانسون, زهورات]
@@ -32,6 +35,7 @@ categories:
 
   ceramics:
     label: Ceramics & Tableware
+    label_ar: خزف وأدوات المائدة
     strong:
       en: [ceramics, ceramic, tableware, pottery, stoneware, terracotta, earthenware]
       ar: [سيراميك, خزف, فخار, أواني المائدة, أدوات المائدة]
@@ -41,6 +45,7 @@ categories:
 
   soap-skincare:
     label: Soap & Skincare
+    label_ar: صابون وعناية بالبشرة
     strong:
       en: [soap, soaps, skincare, skin care, bath and body]
       ar: [صابون, صابونة, العناية بالبشرة, عناية بالبشرة]
@@ -50,6 +55,7 @@ categories:
 
   textiles:
     label: Textiles & Home
+    label_ar: منسوجات ومفروشات
     strong:
       en: [textiles, textile, home textiles, soft furnishings]
       ar: [منسوجات, أقمشة, مفروشات]
@@ -59,6 +65,7 @@ categories:
 
   woodwork:
     label: Cedar & Woodwork
+    label_ar: أرز وأشغال خشبية
     strong:
       en: [woodwork, wood work, cedar & woodwork, carpentry]
       ar: [أشغال خشبية, نجارة, خشبيات]
@@ -68,6 +75,7 @@ categories:
 
   glass-copper:
     label: Glass & Copper
+    label_ar: زجاج ونحاس
     strong:
       en: [glass & copper, glassware, copperware, blown glass, hand-blown glass]
       ar: [زجاج ونحاس, زجاجيات, نحاسيات]
@@ -78,6 +86,7 @@ categories:
 places:
   akkar:
     label: Akkar
+    label_ar: عكار
     origins: ["Akkar"]
     strong:
       en: [akkar]
@@ -85,6 +94,7 @@ places:
 
   baalbek:
     label: Baalbek
+    label_ar: بعلبك
     origins: ["Baalbek"]
     strong:
       en: [baalbek, baalbeck, baalbec]
@@ -92,6 +102,7 @@ places:
 
   bcharre:
     label: Bcharre
+    label_ar: بشري
     origins: ["Bcharre, North Lebanon"]
     strong:
       en: [bcharre, bcharreh, bsharri, becharre, bsharre]
@@ -99,6 +110,7 @@ places:
 
   beirut:
     label: Beirut
+    label_ar: بيروت
     origins: ["Beirut"]
     strong:
       en: [beirut, beyrouth]
@@ -106,6 +118,7 @@ places:
 
   beit-chabab:
     label: Beit Chabab
+    label_ar: بيت شباب
     origins: ["Beit Chabab"]
     strong:
       en: [beit chabab, beit chebab, bayt shabab]
@@ -113,10 +126,12 @@ places:
 
   bekaa-valley:
     label: Bekaa Valley
+    label_ar: سهل البقاع
     origins: ["Bekaa Valley"]
 
   chouf:
     label: Chouf
+    label_ar: الشوف
     origins: ["Chouf"]
     children: [deir-el-qamar]
     strong:
@@ -127,6 +142,7 @@ places:
 
   deir-el-qamar:
     label: Deir el Qamar
+    label_ar: دير القمر
     origins: ["Deir el Qamar"]
     strong:
       en: [deir el qamar, deir al qamar, deir el kamar, deir qamar]
@@ -134,6 +150,7 @@ places:
 
   hasbaya:
     label: Hasbaya
+    label_ar: حاصبيا
     origins: ["Hasbaya, South Lebanon"]
     strong:
       en: [hasbaya, hasbaiya, hasbaya el chouf]
@@ -141,6 +158,7 @@ places:
 
   hermel:
     label: Hermel
+    label_ar: الهرمل
     origins: ["Hermel"]
     strong:
       en: [hermel, el hermel]
@@ -148,6 +166,7 @@ places:
 
   jabal-moussa:
     label: Jabal Moussa
+    label_ar: جبل موسى
     origins: ["Jabal Moussa"]
     strong:
       en: [jabal moussa, jabal musa, jebel moussa]
@@ -155,6 +174,7 @@ places:
 
   jezzine:
     label: Jezzine
+    label_ar: جزين
     origins: ["Jezzine, South Lebanon"]
     strong:
       en: [jezzine, jezzin, jizzine]
@@ -162,6 +182,7 @@ places:
 
   koura:
     label: Koura
+    label_ar: الكورة
     origins: ["Koura, North Lebanon"]
     strong:
       en: [koura, el koura, al koura]
@@ -169,6 +190,7 @@ places:
 
   rachaya:
     label: Rachaya
+    label_ar: راشيا
     origins: ["Rachaya"]
     strong:
       en: [rachaya, rashaya, rachaya el wadi]
@@ -176,6 +198,7 @@ places:
 
   sarafand:
     label: Sarafand
+    label_ar: الصرفند
     origins: ["Sarafand, South Lebanon"]
     strong:
       en: [sarafand, sarepta, es sarafand]
@@ -183,6 +206,7 @@ places:
 
   tripoli:
     label: Tripoli
+    label_ar: طرابلس
     origins: ["Tripoli", "Tripoli, North Lebanon"]
     strong:
       en: [tripoli, trablous]
@@ -190,6 +214,7 @@ places:
 
   tyre:
     label: Tyre
+    label_ar: صور
     origins: ["Tyre, South Lebanon"]
     strong:
       en: [tyre]
@@ -200,6 +225,7 @@ places:
 
   zgharta:
     label: Zgharta
+    label_ar: زغرتا
     origins: ["Zgharta, North Lebanon"]
     strong:
       en: [zgharta, zghorta]
@@ -207,6 +233,7 @@ places:
 
   zouk-mikael:
     label: Zouk Mikael
+    label_ar: ذوق مكايل
     origins: ["Zouk Mikael"]
     strong:
       en: [zouk mikael, zouk mikayel, zouk mosbeh, zouk]
@@ -214,6 +241,7 @@ places:
 
   north-lebanon:
     label: North Lebanon
+    label_ar: شمال لبنان
     children: [tripoli, koura, zgharta, bcharre, akkar]
     strong:
       en: [north lebanon, northern lebanon, north of lebanon, the north]
@@ -221,6 +249,7 @@ places:
 
   south-lebanon:
     label: South Lebanon
+    label_ar: جنوب لبنان
     children: [sarafand, tyre, jezzine, hasbaya]
     strong:
       en: [south lebanon, southern lebanon, south of lebanon, the south]
@@ -228,6 +257,7 @@ places:
 
   mount-lebanon:
     label: Mount Lebanon
+    label_ar: جبل لبنان
     children: [beit-chabab, chouf, deir-el-qamar, jabal-moussa, zouk-mikael]
     strong:
       en: [mount lebanon, mt lebanon, the mountain, keserwan, kesrouan]
@@ -235,6 +265,7 @@ places:
 
   bekaa:
     label: Bekaa
+    label_ar: البقاع
     children: [bekaa-valley, baalbek, hermel, rachaya]
     strong:
       en: [bekaa, beqaa, bekaa valley, beqaa valley, the bekaa, bequaa]
@@ -347,3 +378,40 @@ sort:
   newest:
     en: [newest, latest, new arrivals, most recent, just arrived]
     ar: [الأحدث, أحدث, الجديد, وصل حديثا]
+
+gift:
+  en:
+    [
+      gift, gifts, gifting, present, presents, souvenir, souvenirs, housewarming, hostess,
+      birthday, anniversary, wedding, engagement, graduation, christmas, xmas, easter, eid,
+      ramadan, valentine, valentines, mother, mothers, mom, mum, mama, father, fathers, dad,
+      wife, husband, girlfriend, boyfriend, grandmother, grandma, grandfather, grandpa, sister,
+      brother, aunt, uncle, friend, friends, neighbour, neighbor, colleague, coworker, boss,
+      teacher,
+    ]
+  ar:
+    [
+      هدية, هدايا, تذكار, تذكارات, عيد ميلاد, عيد الميلاد, عيد الأم, عيد الأب, عيد الحب,
+      عيد, رمضان, زفاف, عرس, زواج, خطوبة, تخرج, بيت جديد, أمي, والدتي, ماما, أبي, والدي,
+      زوجتي, زوجي, خطيبتي, خطيبي, جدتي, جدي, أختي, أخي, صديقتي, صديقي, صديق, صديقة,
+    ]
+
+whole_country:
+  en: [lebanon, lebanese]
+  ar: [لبنان, لبناني, لبنانية]
+
+filler:
+  en:
+    [
+      anything, something, everything, someone, somebody, anyone, thing, things,
+      stuff, item, items, product, products, goods, good, best, nice, great, buy, shop, get,
+      find, show, give, take, bring, want, wants, need, needs, look, looking, search, like,
+      likes, love, loves, make, making, made, use, using, used, kind, type, really, that, those,
+      these, who, what, which, would, could, can, you, your, have, has, does, will, there, here,
+      also, only, just, please,
+    ]
+  ar:
+    [
+      شيء, شي, حاجة, أشياء, منتج, منتجات, غرض, أغراض, بضاعة, أريد, بدي,
+      أبحث, عندكم, هل, يوجد, لمن, يحب, تحب, شخص, فقط, كل, جميع, أي,
+    ]

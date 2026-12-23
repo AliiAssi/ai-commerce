@@ -16,16 +16,29 @@ pytestmark = pytest.mark.skipif(
 class FakeSearchGateway:
     """Stands in for the AI service. `result` None means "could not answer"."""
 
-    def __init__(self, result=None, raises: Exception | None = None) -> None:
+    def __init__(self, result=None, raises: Exception | None = None, reading=None) -> None:
         self.result = result
         self.raises = raises
+        self.reading = reading
         self.calls: list = []
+        self.suggested: list = []
+        self.interpreted: list = []
 
     async def search(self, params):
         self.calls.append(params)
         if self.raises is not None:
             raise self.raises
         return self.result
+
+    async def suggest(self, params):
+        self.suggested.append(params)
+        if self.raises is not None:
+            raise self.raises
+        return self.result
+
+    async def interpret(self, params):
+        self.interpreted.append(params)
+        return self.reading
 
     async def open_chat(self, message, session_id, user_email):  # pragma: no cover
         raise NotImplementedError
@@ -207,6 +220,108 @@ class TestRoutedSearch:
 
         assert response.status_code == 200
         assert [item["id"] for item in response.json()["items"]] == [catalog["alpha"].id]
+
+
+READING = {
+    "language": "en",
+    "segments": [
+        {"text": "tent", "names": []},
+        {"text": " ", "names": []},
+        {"text": "under $30", "names": ["max_price"]},
+    ],
+    "parts": [{"name": "max_price", "value": "30", "label": "30", "label_ar": "30", "state": "on"}],
+    "leftover": "tent",
+}
+
+
+class TestTheReadingIsPassedThrough:
+    async def test_a_search_says_how_it_was_read_and_what_would_widen_it(
+        self, client, catalog, routing
+    ):
+        remote = _remote(
+            [catalog["alpha"].id],
+            understanding=READING,
+            unmatched="tent",
+            widening={"name": "max_price", "extra": 4},
+        )
+        routing(FakeSearchGateway(remote))
+
+        search = (await client.get("/api/v1/products", params={"q": "tent under $30"})).json()[
+            "search"
+        ]
+
+        assert search["understanding"] == READING
+        assert search["unmatched"] == "tent"
+        assert search["widening"] == {"name": "max_price", "extra": 4}
+
+    async def test_the_store_s_own_search_claims_no_reading(self, client, catalog, routing):
+        routing(FakeSearchGateway(), enabled=False)
+
+        search = (await client.get("/api/v1/products", params={"q": "tent"})).json()["search"]
+
+        assert (search["understanding"], search["widening"]) == (None, None)
+
+
+class TestSuggestions:
+    async def test_the_suggested_products_are_filled_in(self, client, catalog, routing):
+        gateway = routing(FakeSearchGateway(_remote([catalog["gamma"].id], total=7, page_size=4)))
+
+        body = (await client.get("/api/v1/search/suggestions", params={"q": "tent"})).json()
+
+        assert [item["name"] for item in body["items"]] == ["Gamma Lantern"]
+        assert body["total"] == 7
+        assert gateway.suggested[0].page_size == 4
+        assert gateway.calls == [], "a suggestion must not run the full search"
+
+    async def test_the_shopper_s_removed_chips_travel_with_it(self, client, catalog, routing):
+        gateway = routing(FakeSearchGateway(_remote([])))
+
+        await client.get("/api/v1/search/suggestions?q=tent&ignore_inferred=origin&category=gear")
+
+        assert gateway.suggested[0].ignore_inferred == ("origin",)
+        assert gateway.suggested[0].category_slug == "gear"
+
+    async def test_they_fall_back_to_the_store_s_own_search(self, client, catalog, routing):
+        routing(FakeSearchGateway(None))
+
+        response = await client.get("/api/v1/search/suggestions", params={"q": "tent"})
+        body = response.json()
+
+        assert response.status_code == 200
+        assert body["search"]["mode"] == "lexical"
+        assert body["items"]
+
+    async def test_a_contradictory_range_is_surfaced(self, client, catalog, routing):
+        from app.application.services.ai_gateway import RemoteSearchRejected
+
+        routing(FakeSearchGateway(raises=RemoteSearchRejected({"error": {"message": "bad range"}})))
+
+        response = await client.get("/api/v1/search/suggestions", params={"q": "over 9 under 2"})
+
+        assert response.status_code == 422
+
+
+class TestInterpretation:
+    async def test_it_returns_the_reading(self, client, catalog, routing):
+        from app.application.dtos.product_dto import SearchUnderstandingDTO
+
+        gateway = routing(FakeSearchGateway(reading=SearchUnderstandingDTO.model_validate(READING)))
+
+        response = await client.get("/api/v1/search/interpretation", params={"q": "tent under $30"})
+
+        assert response.json() == READING
+        assert gateway.interpreted[0].q == "tent under $30"
+
+    @pytest.mark.parametrize(("query", "enabled"), [("tent", False), ("   ", True)])
+    async def test_there_is_none_when_the_search_would_not_be_read(
+        self, client, catalog, routing, query: str, enabled: bool
+    ):
+        gateway = routing(FakeSearchGateway(), enabled=enabled)
+
+        response = await client.get("/api/v1/search/interpretation", params={"q": query})
+
+        assert (response.status_code, response.json()) == (200, None)
+        assert gateway.interpreted == []
 
 
 class TestFallback:

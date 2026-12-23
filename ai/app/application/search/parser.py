@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
@@ -8,10 +9,18 @@ from app.application.dtos.search_dto import (
     INFERRED_NAMES,
     EffectiveFilters,
     ExplicitFilters,
+    InferredName,
+    IntentSpan,
+    QuerySegment,
     SearchIntent,
     SortKey,
 )
-from app.application.search.normalizer import fold_for_matching, normalize, tokenize
+from app.application.search.normalizer import (
+    fold_for_matching,
+    normalize,
+    raw_offsets,
+    tokenize,
+)
 from app.core.exceptions import AppError
 from app.core.search_aliases import NUMBER_PATTERN, Alias, AliasLibrary
 
@@ -116,18 +125,19 @@ def _words_to_decimal(phrase: str) -> Decimal | None:
     return None
 
 
-PARSER_VERSION = "1"
+PARSER_VERSION = "2"
 
 MAX_QUERY_LENGTH = 200
 
 _CURRENCY_WINDOW = 12
 
 _STOPWORDS = frozenset(
-    {
+    fold_for_matching(word)
+    for word in (
         "a", "an", "the", "for", "of", "and", "or", "with", "in", "on", "to", "from", "at",
         "some", "something", "any", "me", "my", "i", "is", "are", "that", "this", "please",
         "من", "في", "على", "الى", "او", "و", "مع", "عن", "شي", "شيء", "لل", "ال",
-    }
+    )
 )  # fmt: skip
 
 
@@ -140,10 +150,40 @@ class SearchValidationError(AppError):
 class _Span:
     start: int
     end: int
+    names: tuple[InferredName, ...] = ()
 
 
-def _overlaps(span: _Span, taken: list[_Span]) -> bool:
+@dataclass(frozen=True, slots=True)
+class _AliasMatch:
+    length: int
+    span: _Span
+
+
+def _overlaps(span: _Span | IntentSpan, taken: Sequence[_Span | IntentSpan]) -> bool:
     return any(span.start < other.end and other.start < span.end for other in taken)
+
+
+def _is_stopword(word: str) -> bool:
+    folded = fold_for_matching(word.casefold())
+    return folded in _STOPWORDS or not tokenize(folded)
+
+
+def _describes(text: str) -> bool:
+    return any(not _is_stopword(word) for word in text.split())
+
+
+def _without(text: str, cuts: Iterable[_Span | IntentSpan]) -> str:
+    """`text` minus `cuts`, along with the prepositions left dangling in front of each one."""
+    kept: list[str] = []
+    cursor = 0
+    for cut in sorted(cuts, key=lambda span: span.start):
+        words = text[cursor : max(cursor, cut.start)].split()
+        while words and _is_stopword(words[-1]):
+            words.pop()
+        kept.extend(words)
+        cursor = max(cursor, cut.end)
+    kept.extend(text[cursor:].split())
+    return " ".join(kept)
 
 
 def _decimal(raw: str) -> Decimal | None:
@@ -159,7 +199,8 @@ class IntentParser:
         self._aliases = aliases
 
     def parse(self, raw: str) -> SearchIntent:
-        query = normalize(raw[:MAX_QUERY_LENGTH])
+        raw = raw[:MAX_QUERY_LENGTH]
+        query = normalize(raw)
         folded = fold_for_matching(query.normalized)
 
         taken: list[_Span] = []
@@ -169,20 +210,26 @@ class IntentParser:
         sort = self._parse_sort(folded, taken)
 
         semantic_text = self._strip(query.normalized, taken)
-        category_slug = self._parse_category(folded, semantic_text, query.language)
-        origin_key = self._parse_origin(folded, semantic_text)
+        category_slug, category_span = self._parse_category(folded, semantic_text, query.language)
+        origin_key, origin_span = self._parse_origin(folded, semantic_text)
+        for span in (origin_span, category_span):
+            if span is not None and not _overlaps(span, taken):
+                taken.append(span)
 
-        if min_price is not None and max_price is not None and min_price > max_price:
-            raise SearchValidationError(
-                f"The minimum price ({min_price}) is higher than the maximum ({max_price}).",
-                details={"min_price": str(min_price), "max_price": str(max_price)},
-            )
+        understood = tuple(
+            IntentSpan(names=span.names, start=span.start, end=span.end)
+            for span in sorted(taken, key=lambda span: span.start)
+        )
+        segments = _segments(raw, query.normalized, understood)
 
         return SearchIntent(
             original_query=query.original,
             normalized_query=query.normalized,
             language=query.language,
             semantic_text=semantic_text,
+            understood=understood,
+            segments=segments,
+            leftover=_leftover(segments),
             inferred_category_slug=category_slug,
             inferred_origin=origin_key,
             inferred_min_price=min_price,
@@ -193,10 +240,52 @@ class IntentParser:
             lexicon_version=self._aliases.version,
         )
 
+    def focus(self, intent: SearchIntent, filters: EffectiveFilters) -> SearchIntent:
+        """Narrow the searched words to those that still describe a product once `filters` apply."""
+        text = intent.normalized_query
+        folded = fold_for_matching(text)
+        quiet = self._aliases.quiet
+        country = self._every_match(folded, quiet.whole_country, intent.understood)
+        gift = self._every_match(folded, quiet.gift, intent.understood)
+        filler = self._every_match(folded, quiet.filler, intent.understood)
+
+        category_applies = (
+            "category" not in filters.ignored_inferred
+            and filters.category_slug == intent.inferred_category_slug
+        )
+        category = [span for span in intent.understood if span.names == ("category",)]
+        cuts = [
+            *(span for span in intent.understood if span not in category or not category_applies),
+            *country,
+        ]
+
+        def words(*also: _Span | IntentSpan) -> str:
+            return _without(text, [*cuts, *also])
+
+        keywords = words(*gift, *filler)
+        described = _describes(keywords)
+        return intent.model_copy(
+            update={
+                "semantic_text": words() if described or gift else "",
+                "keywords": keywords,
+                "wants_gift": bool(gift),
+                "names_category": described and not _describes(words(*gift, *filler, *category)),
+            }
+        )
+
+    @staticmethod
+    def _every_match(
+        text: str, aliases: tuple[Alias, ...], taken: Sequence[IntentSpan]
+    ) -> list[_Span]:
+        spans = (
+            _Span(*match.span()) for alias in aliases for match in alias.pattern.finditer(text)
+        )
+        return [span for span in spans if not _overlaps(span, taken)]
+
     def _parse_prices(self, text: str, taken: list[_Span]) -> tuple[Decimal | None, Decimal | None]:
         for pattern in self._aliases.price.range_patterns:
             for match in pattern.finditer(text):
-                span = _Span(*match.span())
+                span = _Span(*match.span(), names=("min_price", "max_price"))
                 if _overlaps(span, taken) or self._names_foreign_currency(text, span):
                     continue
                 low, high = _decimal(match.group(1)), _decimal(match.group(2))
@@ -205,12 +294,12 @@ class IntentParser:
                 taken.append(span)
                 return (low, high) if low <= high else (high, low)
 
-        max_price = self._bounded_price(text, self._aliases.price.max_aliases, taken)
-        min_price = self._bounded_price(text, self._aliases.price.min_aliases, taken)
+        max_price = self._bounded_price(text, self._aliases.price.max_aliases, taken, "max_price")
+        min_price = self._bounded_price(text, self._aliases.price.min_aliases, taken, "min_price")
         return min_price, max_price
 
     def _bounded_price(
-        self, text: str, aliases: tuple[Alias, ...], taken: list[_Span]
+        self, text: str, aliases: tuple[Alias, ...], taken: list[_Span], name: InferredName
     ) -> Decimal | None:
         for alias in sorted(aliases, key=lambda a: len(a.phrase), reverse=True):
             for match in alias.pattern.finditer(text):
@@ -221,7 +310,7 @@ class IntentParser:
                     value = _words_to_decimal(number.group(1)) if number else None
                 if number is None or value is None:
                     continue
-                span = _Span(match.start(), number.end())
+                span = _Span(match.start(), number.end(), names=(name,))
                 if _overlaps(span, taken) or self._names_foreign_currency(text, span):
                     continue
                 taken.append(span)
@@ -233,44 +322,49 @@ class IntentParser:
         return self._aliases.price.currency_pattern.search(window) is not None
 
     def _parse_availability(self, text: str, taken: list[_Span]) -> bool:
-        return self._first_match(text, self._aliases.availability, taken) is not None
+        found = self._first_match(text, self._aliases.availability, taken, "in_stock_only")
+        return found is not None
 
     def _parse_sort(self, text: str, taken: list[_Span]) -> SortKey | None:
         for key, aliases in self._aliases.sorts.items():
-            if self._first_match(text, aliases, taken) is not None:
+            if self._first_match(text, aliases, taken, "sort") is not None:
                 return key  # type: ignore[return-value]
         return None
 
     def _first_match(
-        self, text: str, aliases: tuple[Alias, ...], taken: list[_Span]
+        self, text: str, aliases: tuple[Alias, ...], taken: list[_Span], name: InferredName
     ) -> _Span | None:
         for alias in sorted(aliases, key=lambda a: len(a.phrase), reverse=True):
             match = alias.pattern.search(text)
             if match is None:
                 continue
-            span = _Span(*match.span())
+            span = _Span(*match.span(), names=(name,))
             if _overlaps(span, taken):
                 continue
             taken.append(span)
             return span
         return None
 
-    def _parse_category(self, text: str, semantic_text: str, language: str = "en") -> str | None:
-        best: tuple[int, str] | None = None
-        matched: list[tuple[int, str]] = []
+    def _parse_category(
+        self, text: str, semantic_text: str, language: str = "en"
+    ) -> tuple[str | None, _Span | None]:
+        best: str | None = None
+        matches: dict[str, _AliasMatch] = {}
+        positions: list[tuple[int, str]] = []
         for slug, category in self._aliases.categories.items():
-            match = self._best_alias(text, semantic_text, category.aliases)
+            match = self._best_alias(text, semantic_text, category.aliases, "category")
             if match is None:
                 continue
-            if best is None or match > best[0]:
-                best = (match, slug)
+            matches[slug] = match
+            if best is None or match.length > matches[best].length:
+                best = slug
             position = self._alias_position(text, semantic_text, category.aliases)
             if position is not None:
-                matched.append((position, slug))
+                positions.append((position, slug))
 
-        if len({slug for _, slug in matched}) > 1:
-            return self._head_category(matched, language)
-        return None if best is None else best[1]
+        if len(matches) > 1:
+            best = self._head_category(positions, language)
+        return best, matches[best].span if best else None
 
     @staticmethod
     def _head_category(matched: list[tuple[int, str]], language: str) -> str:
@@ -291,23 +385,27 @@ class IntentParser:
                 earliest = found.start()
         return earliest
 
-    def _parse_origin(self, text: str, semantic_text: str) -> str | None:
-        best: tuple[int, str] | None = None
-        for key, place in self._aliases.places.items():
-            match = self._best_alias(text, semantic_text, place.aliases)
-            if match is not None and (best is None or match > best[0]):
-                best = (match, key)
-        return None if best is None else best[1]
+    def _parse_origin(self, text: str, semantic_text: str) -> tuple[str | None, _Span | None]:
+        key: str | None = None
+        best: _AliasMatch | None = None
+        for candidate, place in self._aliases.places.items():
+            match = self._best_alias(text, semantic_text, place.aliases, "origin")
+            if match is not None and (best is None or match.length > best.length):
+                key, best = candidate, match
+        return key, best.span if best else None
 
-    def _best_alias(self, text: str, semantic_text: str, aliases: tuple[Alias, ...]) -> int | None:
-        best: int | None = None
+    def _best_alias(
+        self, text: str, semantic_text: str, aliases: tuple[Alias, ...], name: InferredName
+    ) -> _AliasMatch | None:
+        best: _AliasMatch | None = None
         for alias in aliases:
-            if alias.pattern.search(text) is None:
+            found = alias.pattern.search(text)
+            if found is None:
                 continue
             if not alias.strong and not self._weak_alias_applies(alias, semantic_text):
                 continue
-            if best is None or len(alias.phrase) > best:
-                best = len(alias.phrase)
+            if best is None or len(alias.phrase) > best.length:
+                best = _AliasMatch(len(alias.phrase), _Span(*found.span(), names=(name,)))
         return best
 
     def _weak_alias_applies(self, alias: Alias, semantic_text: str) -> bool:
@@ -330,6 +428,42 @@ class IntentParser:
             cursor = max(cursor, span.end)
         keep.append(text[cursor:])
         return re.sub(r"\s+", " ", " ".join(keep)).strip()
+
+
+def _segments(
+    raw: str, normalized: str, understood: Sequence[IntentSpan]
+) -> tuple[QuerySegment, ...]:
+    offsets = raw_offsets(raw, normalized) if understood else None
+    segments: list[QuerySegment] = []
+    cursor = 0
+    for span in understood if offsets else ():
+        first, last = span.start, span.end - 1
+        while normalized[first] == " ":
+            first += 1
+        while normalized[last] == " ":
+            last -= 1
+        start, end = offsets[first][0], offsets[last][1]
+        if start > cursor:
+            segments.append(QuerySegment(text=raw[cursor:start]))
+        segments.append(QuerySegment(text=raw[start:end], names=span.names))
+        cursor = end
+    if cursor < len(raw):
+        segments.append(QuerySegment(text=raw[cursor:]))
+    return tuple(segments)
+
+
+def _leftover(segments: Sequence[QuerySegment]) -> str:
+    kept: list[str] = []
+    for segment in segments:
+        if segment.names:
+            continue
+        words = segment.text.split()
+        while words and _is_stopword(words[0]):
+            words.pop(0)
+        while words and _is_stopword(words[-1]):
+            words.pop()
+        kept.extend(words)
+    return " ".join(kept)
 
 
 def resolve_filters(

@@ -16,6 +16,7 @@ from app.application.llm.iembedding_client import (
 from app.application.search.query_cache import query_cache_key
 from app.core.container import container, open_scope
 from app.core.vector_schema import FALLBACK_SLOT
+from app.infrastructure.database.store_tables import products
 from app.infrastructure.irepositories.isearch_index_repository import ISearchIndexRepository
 from app.infrastructure.models.search import SearchDocument, SearchQueryEmbedding
 from tests.unit.fakes import FakeEmbeddingClient
@@ -31,6 +32,11 @@ cache = SearchQueryEmbedding.__table__
 async def _scalar(stmt):
     async with container.session_factory() as session, session.begin():
         return await session.scalar(stmt)
+
+
+async def _all(stmt):
+    async with container.session_factory() as session, session.begin():
+        return (await session.execute(stmt)).all()
 
 
 async def _index(client=None):
@@ -64,7 +70,7 @@ class TestTheSemanticLegRuns:
         embedding()
         await _index()
 
-        assert (await _search("olive oil")).ranker_version == "3"
+        assert (await _search("olive oil")).ranker_version == "4"
 
     async def test_an_honest_empty_result_is_not_reported_as_a_broken_index(
         self, app, beit_catalog, embedding, smart_search
@@ -100,6 +106,116 @@ class TestTheSemanticLegRuns:
 
         assert result.mode == "filters_only"
         assert client.query_calls == []
+
+
+class SteeredEmbedder(FakeEmbeddingClient):
+    """Puts each named product at a chosen similarity to every query."""
+
+    def __init__(self, similarities: dict[str, float]) -> None:
+        super().__init__()
+        self._similarities = similarities
+
+    def _vector(self, text: str) -> tuple[float, ...]:
+        vector = [0.0] * self.dimensions
+        is_document = text.startswith("Name: ")
+        closeness = 1.0
+        if is_document:
+            closeness = next(
+                (value for name, value in self._similarities.items() if name in text), 0.1
+            )
+        vector[0] = closeness
+        vector[1] = (1.0 - closeness**2) ** 0.5
+        return tuple(vector)
+
+
+class TestGiftSearches:
+    async def names(self, query: str, similarities: dict[str, float], embedding, catalog) -> list:
+        embedding(primary=SteeredEmbedder(similarities))
+        await _index()
+        result = await _search(query, page_size=50)
+        return [catalog[pid] for pid in result.product_ids]
+
+    async def test_the_closest_ideas_are_offered_even_when_none_is_a_strong_match(
+        self, app, beit_catalog, embedding, smart_search
+    ):
+        close = {"Cedar Keepsake Box": 0.60, "Coloured Glass Vase": 0.58, "Coarse Bulgur": 0.50}
+
+        names = await self.names("gift for my mother", close, embedding, beit_catalog)
+
+        assert names == ["Cedar Keepsake Box", "Coloured Glass Vase"]
+
+    async def test_an_ordinary_search_still_refuses_weak_matches(
+        self, app, beit_catalog, embedding, smart_search
+    ):
+        close = {"Cedar Keepsake Box": 0.60, "Coloured Glass Vase": 0.58}
+
+        assert await self.names("zzzznotathing", close, embedding, beit_catalog) == []
+
+    async def test_strong_matches_are_not_narrowed_to_the_very_closest(
+        self, app, beit_catalog, embedding, smart_search
+    ):
+        close = {"Cedar Keepsake Box": 0.80, "Coloured Glass Vase": 0.66, "Coarse Bulgur": 0.60}
+
+        names = await self.names("gift for my mother", close, embedding, beit_catalog)
+
+        assert names == ["Cedar Keepsake Box", "Coloured Glass Vase"]
+
+    async def test_a_budget_still_applies(self, app, beit_catalog, embedding, smart_search):
+        embedding(primary=SteeredEmbedder({}))
+        await _index()
+
+        cheap = await _search("gift for my mother under $15", page_size=50)
+        priced = await _scalar(
+            select(func.count())
+            .select_from(products)
+            .where(products.c.id.in_(cheap.product_ids), products.c.price > 15)
+        )
+
+        assert 0 < cheap.total <= smart_search.SEARCH_GIFT_IDEAS
+        assert priced == 0
+
+
+class TestWordsThatMatchNothing:
+    async def test_the_filtered_items_come_closest_first_and_the_words_are_named(
+        self, app, beit_catalog, embedding, smart_search
+    ):
+        embedding(primary=SteeredEmbedder({"Mountain Wildflower Honey": 0.6}))
+        await _index()
+
+        result = await _search("zzzznotathing under $40")
+
+        assert beit_catalog[result.product_ids[0]] == "Mountain Wildflower Honey"
+        assert result.mode == "filters_only"
+        assert result.unmatched == "zzzznotathing"
+
+    async def test_an_explicit_sort_still_wins(self, app, beit_catalog, embedding, smart_search):
+        embedding(primary=SteeredEmbedder({"Mountain Wildflower Honey": 0.6}))
+        await _index()
+
+        result = await _search("zzzznotathing under $40 cheapest first", page_size=50)
+        prices = await _all(
+            select(products.c.id, products.c.price).where(products.c.id.in_(result.product_ids))
+        )
+        by_id = {row.id: row.price for row in prices}
+        shown = [by_id[pid] for pid in result.product_ids]
+
+        assert shown == sorted(shown)
+
+
+class TestSuggestions:
+    async def test_pressing_enter_reuses_the_vector_the_suggestion_bought(
+        self, app, beit_catalog, embedding, smart_search
+    ):
+        client = FakeEmbeddingClient()
+        embedding(primary=client)
+        await _index()
+        query = SearchQuery(q="olive oil for frying", page_size=4)
+
+        suggested = await container.resolve(ISearchService).suggest(query)
+        searched = await _search("olive oil for frying", page_size=4)
+
+        assert len(client.query_calls) == 1
+        assert suggested.product_ids == searched.product_ids
 
 
 class TestTheQueryCache:

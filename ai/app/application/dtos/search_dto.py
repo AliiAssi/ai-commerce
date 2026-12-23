@@ -31,6 +31,21 @@ INFERRED_NAMES: tuple[InferredName, ...] = (
 )
 
 
+class IntentSpan(BaseModel):
+    model_config = {"frozen": True}
+
+    names: tuple[InferredName, ...] = ()
+    start: int
+    end: int
+
+
+class QuerySegment(BaseModel):
+    model_config = {"frozen": True}
+
+    text: str
+    names: tuple[InferredName, ...] = ()
+
+
 class SearchIntent(BaseModel):
     model_config = {"frozen": True}
 
@@ -38,6 +53,13 @@ class SearchIntent(BaseModel):
     normalized_query: str
     language: Language
     semantic_text: str
+    keywords: str | None = None
+    wants_gift: bool = False
+    names_category: bool = False
+    leftover: str = ""
+
+    understood: tuple[IntentSpan, ...] = ()
+    segments: tuple[QuerySegment, ...] = ()
 
     inferred_category_slug: str | None = None
     inferred_origin: str | None = None
@@ -48,6 +70,29 @@ class SearchIntent(BaseModel):
 
     parser_version: str
     lexicon_version: int
+
+
+PartState = Literal["on", "off", "replaced"]
+
+
+class UnderstoodPart(BaseModel):
+    name: InferredName
+    value: str
+    label: str
+    label_ar: str
+    state: PartState = "on"
+
+
+class Understanding(BaseModel):
+    language: Language
+    segments: list[QuerySegment] = Field(default_factory=list)
+    parts: list[UnderstoodPart] = Field(default_factory=list)
+    leftover: str = ""
+
+
+class Widening(BaseModel):
+    name: InferredName
+    extra: int | None = None
 
 
 class ExplicitFilters(BaseModel):
@@ -106,11 +151,36 @@ class RetrievalRequest(BaseModel):
     model_config = {"frozen": True}
 
     semantic_text: str
+    keywords: str | None = None
+    wants_gift: bool = False
+    names_category: bool = False
     normalized_query: str
     filters: EffectiveFilters
     page: int = Field(default=1, ge=1)
     page_size: int = Field(default=12, ge=1, le=100)
     query_vector: QueryVectorDTO | None = None
+
+    @classmethod
+    def of(
+        cls,
+        intent: SearchIntent,
+        filters: EffectiveFilters,
+        *,
+        page: int = 1,
+        page_size: int = 12,
+        query_vector: QueryVectorDTO | None = None,
+    ) -> RetrievalRequest:
+        return cls(
+            semantic_text=intent.semantic_text,
+            keywords=intent.keywords,
+            wants_gift=intent.wants_gift,
+            names_category=intent.names_category,
+            normalized_query=intent.normalized_query,
+            filters=filters,
+            page=page,
+            page_size=page_size,
+            query_vector=query_vector,
+        )
 
 
 class SearchQuery(BaseModel):
@@ -136,6 +206,10 @@ class SearchResultDTO(BaseModel):
     effective_sort: SortKey
     inferred_filters: dict[str, str] = Field(default_factory=dict)
     ignored_inferred: list[str] = Field(default_factory=list)
+    unmatched: str = ""
+    understanding: Understanding | None = None
+    widening: Widening | None = None
+    total_is_exact: bool = True
     degraded: bool = False
     degraded_reason: DegradedReason | None = None
 

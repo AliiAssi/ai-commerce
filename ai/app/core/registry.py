@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from app.application.events.bus import EventBus
 from app.application.events.handlers import register_handlers
 from app.application.iservices.ichat_service import IChatService
@@ -15,6 +17,7 @@ from app.application.llm.openrouter_client import OpenRouterClient
 from app.application.llm.resilient_client import ResilientLLMClient
 from app.application.llm.resilient_embedding_client import ResilientEmbeddingClient
 from app.application.rerank.cached_reranker import CachedReranker
+from app.application.rerank.gemini_reranker import GeminiReranker
 from app.application.rerank.hf_reranker import HuggingFaceReranker
 from app.application.rerank.ireranker import IReranker, PassthroughReranker
 from app.application.rerank.openrouter_reranker import OpenRouterReranker
@@ -58,9 +61,10 @@ _EMBEDDING_PROVIDERS: dict[str, type[IEmbeddingClient]] = {
     "openrouter": OpenAICompatibleEmbeddingClient,
 }
 
-_RERANKERS: dict[str, type[IReranker]] = {
-    "openrouter": OpenRouterReranker,
-    "huggingface": HuggingFaceReranker,
+_RERANKERS: dict[str, Callable[[Settings, PromptLibrary], IReranker]] = {
+    "gemini": GeminiReranker,
+    "openrouter": lambda settings, _: OpenRouterReranker(settings),
+    "huggingface": lambda settings, _: HuggingFaceReranker(settings),
 }
 
 
@@ -105,9 +109,10 @@ def _build_embedding_providers(settings: Settings) -> EmbeddingProviders:
     return EmbeddingProviders(primary=primary, fallback=fallback)
 
 
-def _build_reranker(settings: Settings) -> IReranker:
+def _build_reranker(settings: Settings, prompts: PromptLibrary | None = None) -> IReranker:
     if not settings.RERANKER_PROVIDER:
         return PassthroughReranker()
+    prompts = prompts or load_prompts_or_exit()
 
     def build(provider: str, host: str, api_key: str, model: str, *, slot: str) -> IReranker:
         try:
@@ -125,7 +130,9 @@ def _build_reranker(settings: Settings) -> IReranker:
                 "RERANKER_MODEL": model,
             }
         )
-        return ResilientReranker(adapter(scoped), settings, name=f"{slot}:{provider}:{model}")
+        return ResilientReranker(
+            adapter(scoped, prompts), settings, name=f"{slot}:{provider}:{model}"
+        )
 
     reranker = build(
         settings.RERANKER_PROVIDER,
@@ -163,7 +170,8 @@ def configure(container: Container, settings: Settings) -> None:
     register_handlers(bus)
     container.bind_instance(EventBus, bus)
 
-    container.bind_instance(PromptLibrary, load_prompts_or_exit())
+    prompts = load_prompts_or_exit()
+    container.bind_instance(PromptLibrary, prompts)
 
     aliases = load_aliases_or_exit()
     container.bind_instance(AliasLibrary, aliases)
@@ -176,7 +184,7 @@ def configure(container: Container, settings: Settings) -> None:
     container.bind_instance(IndexCoverage, IndexCoverage())
     container.bind_instance(EmbeddingProviders, _build_embedding_providers(settings))
     container.bind(ISearchRepository, SearchRepository)
-    container.bind_instance(IReranker, _build_reranker(settings))
+    container.bind_instance(IReranker, _build_reranker(settings, prompts))
     container.bind(ISearchService, SearchService, singleton=True)
 
     container.bind(ISearchIndexRepository, SearchIndexRepository)

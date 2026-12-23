@@ -2,7 +2,11 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 
-from app.application.dtos.product_dto import ProductListDTO, ProductSearchParams
+from app.application.dtos.product_dto import (
+    ProductListDTO,
+    ProductSearchParams,
+    SearchUnderstandingDTO,
+)
 
 
 class ICatalogSearchService(ABC):
@@ -15,3 +19,9 @@ class ICatalogSearchService(ABC):
 
     @abstractmethod
     async def search(self, params: ProductSearchParams) -> ProductListDTO: ...
+
+    @abstractmethod
+    async def suggest(self, params: ProductSearchParams) -> ProductListDTO: ...
+
+    @abstractmethod
+    async def interpret(self, params: ProductSearchParams) -> SearchUnderstandingDTO | None: ...

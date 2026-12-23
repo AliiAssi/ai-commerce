@@ -11,6 +11,8 @@ from app.application.dtos.search_dto import (
     SearchQuery,
     SearchResultDTO,
     SortKey,
+    Understanding,
+    Widening,
 )
 from app.application.search.normalizer import Language
 
@@ -61,6 +63,10 @@ class SearchResponse(BaseModel):
     effective_sort: SortKey
     inferred_filters: dict[str, str]
     ignored_inferred: list[str]
+    unmatched: str
+    understanding: Understanding | None
+    widening: Widening | None
+    total_is_exact: bool
     degraded: bool
     degraded_reason: DegradedReason | None
 

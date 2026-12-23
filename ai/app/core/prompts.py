@@ -13,6 +13,7 @@ REQUIRED_KEYS = (
     "chat.system",
     "chat.session_limit_reply",
     "mcp.shopping_assistant",
+    "search.judge",
     "errors.llm_unavailable",
     "errors.llm_quota_exhausted",
     "errors.tool_loop_limit",

@@ -5,6 +5,7 @@ import pytest
 
 from app.application.dtos.search_dto import SearchIntent
 from app.application.rerank.cached_reranker import CachedReranker
+from app.application.rerank.gemini_reranker import GeminiReranker
 from app.application.rerank.hf_reranker import HuggingFaceReranker
 from app.application.rerank.ireranker import (
     ERROR_BAD_REQUEST,
@@ -27,6 +28,7 @@ from app.application.rerank.openrouter_reranker import OpenRouterReranker
 from app.application.rerank.reranker_chain import RerankerChain
 from app.application.rerank.resilient_reranker import ResilientReranker
 from app.core.config import Settings
+from app.core.prompts import load_prompts
 from app.core.registry import _build_reranker
 
 MOLASSES = RerankCandidate(
@@ -264,6 +266,105 @@ class TestTheHuggingFaceAdapter:
         assert caught.value.code == ERROR_QUOTA_EXHAUSTED
 
 
+class TestTheGeminiAdapter:
+    def adapter(self, handler) -> GeminiReranker:
+        return GeminiReranker(
+            settings(RERANKER_PROVIDER="gemini", RERANKER_MODEL="gemini-3.5-flash-lite"),
+            load_prompts(),
+            transport(handler),
+        )
+
+    @staticmethod
+    def rated(text: str) -> httpx.Response:
+        return httpx.Response(
+            200,
+            json={
+                "candidates": [{"content": {"parts": [{"text": text}]}}],
+                "usageMetadata": {"totalTokenCount": 321},
+            },
+        )
+
+    async def test_it_orders_by_the_ratings_it_is_given(self):
+        result = await self.adapter(lambda _: self.rated("[3, 0, 9]")).rerank(
+            intent(), [MOLASSES, BASKET, SUMAC], window=30
+        )
+
+        assert result.outcome == RERANK_APPLIED
+        assert result.product_ids == [SUMAC.product_id, MOLASSES.product_id, BASKET.product_id]
+        assert result.scores == [0.9, 0.3, 0.0]
+
+    async def test_it_asks_for_exactly_one_rating_per_product(self):
+        captured: dict = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            import json
+
+            captured["path"] = request.url.path
+            captured.update(json.loads(request.content))
+            return self.rated("[1, 2]")
+
+        await self.adapter(handler).rerank(
+            intent("sweet from Tripoli", semantic="sweet"), [MOLASSES, BASKET], window=30
+        )
+
+        prompt = captured["contents"][0]["parts"][0]["text"]
+        schema = captured["generationConfig"]["responseSchema"]
+        assert captured["path"] == "/v1beta/models/gemini-3.5-flash-lite:generateContent"
+        assert prompt.startswith("Search: sweet\n")
+        assert f"1. {MOLASSES.document_text}" in prompt
+        assert f"2. {BASKET.document_text}" in prompt
+        assert (schema["minItems"], schema["maxItems"]) == (2, 2)
+        assert "BEIT" in captured["systemInstruction"]["parts"][0]["text"]
+
+    async def test_a_rating_outside_the_scale_is_clamped(self):
+        result = await self.adapter(lambda _: self.rated("[14, -3]")).rerank(
+            intent(), [MOLASSES, BASKET], window=30
+        )
+
+        assert result.scores == [1.0, 0.0]
+
+    @pytest.mark.parametrize("text", ["[1]", "[1, 2, 3]", "not json", "{}", '["a", "b"]', ""])
+    async def test_anything_but_one_number_each_is_malformed(self, text: str):
+        with pytest.raises(RerankError) as caught:
+            await self.adapter(lambda _: self.rated(text)).rerank(
+                intent(), [MOLASSES, BASKET], window=30
+            )
+        assert caught.value.code == ERROR_MALFORMED
+
+    async def test_a_blocked_answer_is_malformed_rather_than_a_crash(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, json={"promptFeedback": {"blockReason": "SAFETY"}})
+
+        with pytest.raises(RerankError) as caught:
+            await self.adapter(handler).rerank(intent(), [MOLASSES, BASKET], window=30)
+        assert caught.value.code == ERROR_MALFORMED
+
+    @pytest.mark.parametrize(
+        ("quota", "expected"),
+        [
+            ("GenerateRequestsPerMinutePerProjectPerModel-FreeTier", ERROR_RATE_LIMITED),
+            ("GenerateRequestsPerDayPerProjectPerModel-FreeTier", ERROR_QUOTA_EXHAUSTED),
+        ],
+    )
+    async def test_a_daily_limit_is_told_apart_from_a_busy_minute(self, quota: str, expected: str):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                429, json={"error": {"details": [{"violations": [{"quotaId": quota}]}]}}
+            )
+
+        with pytest.raises(RerankError) as caught:
+            await self.adapter(handler).rerank(intent(), [MOLASSES, BASKET], window=30)
+        assert caught.value.code == expected
+
+    async def test_it_never_leaks_the_provider_s_message(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            return httpx.Response(401, json={"error": {"message": "key AIza-abcdef is revoked"}})
+
+        with pytest.raises(RerankError) as caught:
+            await self.adapter(handler).rerank(intent(), [MOLASSES, BASKET], window=30)
+        assert "AIza-abcdef" not in str(caught.value)
+
+
 class TestOrderingRules:
     async def test_ties_stay_in_the_fused_order(self):
         def handler(request: httpx.Request) -> httpx.Response:
@@ -321,7 +422,10 @@ class TestErrorClassification:
             (403, "Insufficient account balance. Top up", ERROR_QUOTA_EXHAUSTED),
             (403, "forbidden", ERROR_UNAUTHORIZED),
             (401, "", ERROR_UNAUTHORIZED),
+            (429, '{"quotaId":"GenerateRequestsPerDayPerProject"}', ERROR_QUOTA_EXHAUSTED),
+            (429, "Rate limit exceeded: free-models-per-day", ERROR_QUOTA_EXHAUSTED),
             (400, "", ERROR_BAD_REQUEST),
+            (400, "DEGRADED function cannot be invoked", "provider_unavailable"),
             (404, '{"error":{"message":"No endpoints found"}}', ERROR_MODEL_NOT_FOUND),
             (503, "", "provider_unavailable"),
         ],
@@ -456,6 +560,12 @@ class TestTheRegistryWiring:
         )
         assert isinstance(built, ResilientReranker)
 
+    def test_gemini_is_a_known_provider(self):
+        built = _build_reranker(
+            settings(RERANKER_PROVIDER="gemini", RERANKER_MODEL="gemini-3.5-flash-lite")
+        )
+        assert built.version == "gemini:gemini-3.5-flash-lite"
+
     def test_an_unknown_provider_name_fails_loudly_at_boot(self):
         with pytest.raises(ValueError, match="Unknown primary reranker provider"):
             _build_reranker(settings(RERANKER_PROVIDER="openrouterr"))
@@ -572,6 +682,9 @@ class TestExplicitSortsOwnTheOrdering:
         class _Repo:
             async def retrieve(self, request):
                 return RetrievalResult(product_ids=[3, 1, 2], total=3, page=1, page_size=20)
+
+            async def totals_without(self, request, names):
+                return {}
 
             async def rerank_candidates(self, product_ids):
                 return [

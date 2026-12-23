@@ -29,18 +29,15 @@ async def search(request, app, beit_catalog):
 
     async def run(query: str, *, explicit=None, ignore_inferred=(), page=1, page_size=10):
         aliases = container.resolve(AliasLibrary)
-        intent = IntentParser(aliases).parse(query)
+        parser = IntentParser(aliases)
+        intent = parser.parse(query)
         filters = resolve_filters(
             intent, aliases, explicit=explicit, ignore_inferred=ignore_inferred
         )
         async with open_scope() as scope:
             result = await scope.resolve(ISearchRepository).retrieve(
-                RetrievalRequest(
-                    semantic_text=intent.semantic_text,
-                    normalized_query=intent.normalized_query,
-                    filters=filters,
-                    page=page,
-                    page_size=page_size,
+                RetrievalRequest.of(
+                    parser.focus(intent, filters), filters, page=page, page_size=page_size
                 )
             )
         return [beit_catalog[pid] for pid in result.product_ids], result
@@ -105,6 +102,19 @@ class TestEnglishCorpus:
         assert result.total == 0
 
 
+class TestCategoryNames:
+    async def test_everything_in_the_category_fits_with_word_matches_first(self, search):
+        names, _ = await search("pottery from Beit Chabab")
+
+        assert names[0] == "Terracotta Herb Pot"
+        assert {"Beit Chabab Terracotta Pitcher", "Clay Water Jar"} < set(names)
+
+    async def test_a_description_is_still_matched_word_by_word(self, search):
+        names, _ = await search("olive oil for frying")
+
+        assert names[0] == "Everyday Cooking Olive Oil"
+
+
 class TestTrigramLeg:
     @pytest.mark.parametrize(
         ("query", "expected"),
@@ -124,10 +134,41 @@ class TestTrigramLeg:
 
         assert expected in names
 
+    @pytest.mark.parametrize(
+        ("query", "expected"),
+        [
+            ("bakl", "Pistachio Baklava, box of sixteen"),
+            ("baclava", "Pistachio Baklava, box of sixteen"),
+            ("za'atr", "Wild Mountain Za'atar"),
+            ("tripolli", "Tripoli Olive Oil Soap"),
+        ],
+    )
+    async def test_a_slip_or_a_half_typed_word_finds_what_it_was_going_to_be(
+        self, search, query: str, expected: str
+    ):
+        names, _ = await search(query)
+
+        assert expected in names
+
+    @pytest.mark.parametrize("query", ["laptop charger", "leather wallet", "bluetooth speaker"])
+    async def test_a_word_the_store_never_uses_is_not_bent_into_one_it_does(
+        self, search, query: str
+    ):
+        names, _ = await search(query)
+
+        assert names == []
+
     async def test_a_sold_out_product_is_still_findable(self, search):
         names, _ = await search("rakweh")
 
         assert "Hammered Copper Rakwe" in names
+
+    @pytest.mark.parametrize("query", ["copper tray for serving", "a cover for my cushion"])
+    async def test_a_correctly_spelt_word_is_never_guessed_at(self, search, query: str):
+        _, result = await search(query)
+
+        assert result.total > 0
+        assert result.trigram_hits == 0
 
 
 class TestFiltersOnly:
@@ -210,10 +251,9 @@ class TestFilterPrecedence:
         assert "Tripoli Olive Oil Soap" not in names
 
     async def test_removing_an_inferred_origin_widens_the_result(self, search):
-        narrow, _ = await search("housewarming gift under $30 from Bcharre")
-        wide, _ = await search(
-            "housewarming gift under $30 from Bcharre", ignore_inferred=("origin",)
-        )
+        query = "housewarming gift under $30 from Bcharre"
+        narrow, _ = await search(query, page_size=50)
+        wide, _ = await search(query, ignore_inferred=("origin",), page_size=50)
 
         assert set(narrow) < set(wide)
 
@@ -244,3 +284,50 @@ class TestCatalogTerms:
         container.resolve(AliasLibrary).validate_against_catalog(
             category_slugs=terms.category_slugs, origins=terms.origins
         )
+
+
+class TestTotalsWithout:
+    @pytest.fixture
+    def totals(self, search):
+        async def run(query: str, *names: str) -> dict[str, int]:
+            aliases = container.resolve(AliasLibrary)
+            parser = IntentParser(aliases)
+            intent = parser.parse(query)
+            filters = resolve_filters(intent, aliases)
+            async with open_scope() as scope:
+                return await scope.resolve(ISearchRepository).totals_without(
+                    RetrievalRequest.of(parser.focus(intent, filters), filters), names
+                )
+
+        return run
+
+    @pytest.mark.parametrize(
+        ("query", "name"),
+        [
+            ("soap from Tripoli under $10", "origin"),
+            ("soap from Tripoli under $10", "max_price"),
+            ("olive oil over $30", "min_price"),
+            ("copper in stock under $80", "in_stock_only"),
+        ],
+    )
+    async def test_each_total_is_what_the_shopper_gets_without_that_filter(
+        self, search, totals, query: str, name: str
+    ):
+        _, widened = await search(query, ignore_inferred=(name,))
+
+        assert await totals(query, name) == {name: widened.total}
+
+    async def test_several_filters_are_counted_at_once(self, search, totals):
+        _, narrow = await search("soap from Tripoli under $10")
+        counted = await totals("soap from Tripoli under $10", "origin", "max_price")
+
+        assert set(counted) == {"origin", "max_price"}
+        assert all(total >= narrow.total for total in counted.values())
+
+    async def test_a_filter_that_is_not_applied_is_not_counted(self, totals):
+        assert await totals("soap from Tripoli", "max_price", "in_stock_only") == {}
+
+    async def test_filters_alone_are_counted_against_the_whole_store(self, search, totals):
+        _, widened = await search("from Tripoli", ignore_inferred=("max_price",))
+
+        assert await totals("from Tripoli under $5", "max_price") == {"max_price": widened.total}

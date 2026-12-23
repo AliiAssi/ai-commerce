@@ -491,6 +491,7 @@ cases:
     language: en
     source: spec
     section: "15.1"
+    needs_model: true
     required: [Copper Coffee Set]
     top_k: 5
     note: No word here appears in the product name. Expected to need the semantic leg.
@@ -500,6 +501,7 @@ cases:
     language: en
     source: spec
     section: "15.1"
+    needs_model: true
     required: [Mountain Wildflower Honey]
     top_k: 4
 
@@ -516,6 +518,7 @@ cases:
     language: en
     source: spec
     section: "15.1"
+    needs_model: true
     first: Sarafand Hand-Blown Tumblers, set of four
     note: >-
       Hard negative. "Olive-Glaze Mezze Bowls" and "Coloured Glass Vase" both compete on the
@@ -948,3 +951,113 @@ cases:
     note: >-
       Latin script throughout but the noun is a transliteration, so this is tagged `en` — the
       language field records the script the shopper typed, not the word's origin.
+
+  - id: en-gift-for-mother
+    query: gift for my mother
+    language: en
+    source: spec
+    section: "15.1"
+    needs_model: true
+    required: [Cedar Keepsake Box]
+    excluded: [Coarse Bulgur, Smoked Freekeh, Cured Baladi Olives]
+    top_k: 4
+    max_results: 12
+    note: >-
+      No product says "gift" or "mother", so nothing clears the similarity floor. A gift search
+      offers the closest ideas instead of an empty page, and still leaves the staples out.
+
+  - id: en-wedding-present
+    query: wedding present
+    language: en
+    source: spec
+    section: "15.1"
+    needs_model: true
+    required: [Copper Coffee Set, "Linen Napkins, set of four"]
+    not_first: [Koura Valley First Press]
+    top_k: 6
+    max_results: 12
+    note: Fuzzy spelling used to read "present" as "First Press" and return one olive oil.
+
+  - id: en-gift-coffee-lover
+    query: gift for someone who loves coffee
+    language: en
+    source: spec
+    section: "15.1"
+    required: [Copper Coffee Set, Lebanese Coffee with Cardamom]
+    excluded: [Cured Baladi Olives]
+    top_k: 4
+    note: Fuzzy spelling used to read "loves" as "Olives".
+
+  - id: en-housewarming-under-40
+    query: housewarming gift under $40
+    language: en
+    source: spec
+    section: "15.1"
+    needs_model: true
+    expect_filters: {max_price: "40"}
+    required: [Terracotta Herb Pot]
+    top_k: 4
+    max_results: 12
+    note: The budget alone fits 35 products, and used to list all of them as if they matched.
+
+  - id: en-copper-gifts-baalbek
+    query: copper gifts from Baalbek
+    language: en
+    source: spec
+    section: "15.1"
+    expect_filters: {origin_key: baalbek}
+    required: [Copper Coffee Set, Copper Serving Tray, Hammered Copper Rakwe]
+    top_k: 3
+
+  - id: en-sweet-from-tripoli
+    query: something sweet from Tripoli
+    language: en
+    source: spec
+    section: "15.1"
+    expect_filters: {origin_key: tripoli}
+    first: "Pistachio Baklava, box of sixteen"
+    note: >-
+      The place is already a filter. Searching for its name as well used to rank the Tripoli
+      soaps, whose text repeats it, above the only sweet.
+
+  - id: ar-gift-for-mother
+    query: هدية لأمي
+    language: ar
+    source: spec
+    section: "15.2"
+    needs_model: true
+    required: [Cedar Keepsake Box]
+    excluded: [Coarse Bulgur, Smoked Freekeh, Cured Baladi Olives]
+    top_k: 4
+    max_results: 12
+
+  - id: ar-gift-coffee-lover
+    query: هدية لمن يحب القهوة
+    language: ar
+    source: spec
+    section: "15.2"
+    needs_model: true
+    required: [Copper Coffee Set, Lebanese Coffee with Cardamom]
+    top_k: 4
+
+  - id: ar-birthday-gift-under-30
+    query: هدية عيد ميلاد تحت ٣٠ دولار
+    language: ar
+    source: spec
+    section: "15.2"
+    needs_model: true
+    expect_filters: {max_price: "30"}
+    required: ["Pistachio Baklava, box of sixteen"]
+    excluded: [Coarse Bulgur, Smoked Freekeh]
+    top_k: 4
+    max_results: 12
+
+  - id: ar-from-south-lebanon
+    query: من جنوب لبنان
+    language: ar
+    source: spec
+    section: "15.2"
+    expect_filters: {origin_key: south-lebanon}
+    required: ["Sarafand Hand-Blown Tumblers, set of four", Recycled Glass Pitcher, Coloured Glass Vase]
+    top_k: 6
+    note: A place and nothing else is a filter, not a description. It used to return one product.

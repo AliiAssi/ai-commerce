@@ -13,6 +13,7 @@ from app.core.container import container
 from tests.integration.conftest import seed_beit_catalog, truncate_all
 from tests.support.irelevance_service import IRelevanceService
 from tests.support.lexical_reranker import LexicalReranker
+from tests.support.relevance import RelevanceCorpus
 from tests.support.relevance_service import GATE_PRECISION_AT_3, GATE_PRECISION_AT_5
 from tests.support.wiring import configure_relevance
 
@@ -21,6 +22,11 @@ pytestmark = pytest.mark.skipif(
 )
 
 CAPPED_CASES = ("en-fattoush-in-stock", "en-tripoli-soap")
+
+
+def answerable(report) -> list:
+    needs_model = {case.id for case in container.resolve(RelevanceCorpus).cases if case.needs_model}
+    return [r for r in report.results if r.case_id not in needs_model]
 
 
 @pytest.fixture(scope="module")
@@ -95,7 +101,7 @@ class TestNothingElseRegressed:
     async def test_no_case_fails_on_the_count_that_did_not_fail_before(self, report):
         over_capped = {
             r.case_id
-            for r in report.results
+            for r in answerable(report)
             if "too_many_results" in r.failures and r.case_id not in CAPPED_CASES
         }
 
@@ -112,7 +118,7 @@ class TestNothingElseRegressed:
         """
         emptied = [
             r.case_id
-            for r in report.results
+            for r in answerable(report)
             if r.language == "en" and r.returned_count == 0 and "missing_required" in r.failures
         ]
 

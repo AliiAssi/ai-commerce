@@ -38,6 +38,7 @@ _CASE_KEYS = frozenset(
         "top_k",
         "allow_empty",
         "expect_error",
+        "needs_model",
         "note",
     }
 )
@@ -74,6 +75,7 @@ class RelevanceCase:
     top_k: int = _DEFAULT_TOP_K
     allow_empty: bool = False
     expect_error: str | None = None
+    needs_model: bool = False
     note: str | None = None
 
     @property
@@ -185,6 +187,7 @@ def _build_case(raw: Any, *, index: int) -> RelevanceCase:
         top_k=int(raw.get("top_k", _DEFAULT_TOP_K)),
         allow_empty=bool(raw.get("allow_empty", False)),
         expect_error=str(raw["expect_error"]) if raw.get("expect_error") else None,
+        needs_model=bool(raw.get("needs_model", False)),
         note=str(raw["note"]).strip() if raw.get("note") else None,
     )
 

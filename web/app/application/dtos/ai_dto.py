@@ -5,7 +5,13 @@ from dataclasses import dataclass
 
 from pydantic import BaseModel, Field
 
-from app.application.dtos.product_dto import DegradedReason, SearchMode, SortOption
+from app.application.dtos.product_dto import (
+    DegradedReason,
+    SearchMode,
+    SearchUnderstandingDTO,
+    SearchWideningDTO,
+    SortOption,
+)
 
 
 @dataclass
@@ -34,5 +40,9 @@ class RemoteSearchResult(BaseModel):
     effective_sort: SortOption
     inferred_filters: dict[str, str] = Field(default_factory=dict)
     ignored_inferred: list[str] = Field(default_factory=list)
+    unmatched: str = ""
+    understanding: SearchUnderstandingDTO | None = None
+    widening: SearchWideningDTO | None = None
+    total_is_exact: bool = True
     degraded: bool = False
     degraded_reason: DegradedReason | None = None

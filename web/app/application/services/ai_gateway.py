@@ -7,10 +7,10 @@ from collections.abc import AsyncIterator
 from typing import Any
 
 import httpx
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from app.application.dtos.ai_dto import ChatStreamHandle, RemoteSearchResult
-from app.application.dtos.product_dto import ProductSearchParams
+from app.application.dtos.product_dto import ProductSearchParams, SearchUnderstandingDTO
 from app.application.iservices.iai_gateway import IAIGateway
 from app.core.config import Settings
 from app.core.exceptions import AppError
@@ -119,15 +119,26 @@ class AIGateway(IAIGateway):
         whole request 3 seconds — spending 60 of them waiting for an instance to wake, to
         return results only marginally better than the fallback, is the wrong trade.
         """
+        return await self._ask("/search", params, RemoteSearchResult)
+
+    async def suggest(self, params: ProductSearchParams) -> RemoteSearchResult | None:
+        return await self._ask("/search/suggest", params, RemoteSearchResult)
+
+    async def interpret(self, params: ProductSearchParams) -> SearchUnderstandingDTO | None:
+        return await self._ask("/search/interpret", params, SearchUnderstandingDTO)
+
+    async def _ask[T: BaseModel](
+        self, path: str, params: ProductSearchParams, model: type[T]
+    ) -> T | None:
         try:
             response = await self._client.post(
-                f"{self._url}/search",
+                f"{self._url}{path}",
                 headers={"X-Internal-Key": self._key},
                 json=_search_payload(params),
                 timeout=self._search_timeout,
             )
         except httpx.HTTPError:
-            logger.info("search gateway: AI service unreachable", exc_info=True)
+            logger.info("search gateway: AI service unreachable for %s", path, exc_info=True)
             return None
 
         if response.status_code != 200:
@@ -136,13 +147,15 @@ class AIGateway(IAIGateway):
             # error from the shopper, so it is surfaced rather than swallowed.
             if response.status_code == 422:
                 raise RemoteSearchRejected(response.json())
-            logger.warning("search gateway: AI service returned HTTP %s", response.status_code)
+            logger.warning(
+                "search gateway: AI service returned HTTP %s for %s", response.status_code, path
+            )
             return None
 
         try:
-            return RemoteSearchResult.model_validate(response.json())
+            return model.model_validate(response.json())
         except (ValueError, ValidationError):
-            logger.warning("search gateway: malformed response", exc_info=True)
+            logger.warning("search gateway: malformed response from %s", path, exc_info=True)
             return None
 
     async def warm(self) -> None:

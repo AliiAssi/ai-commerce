@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 
+from app.application.dtos.ai_dto import RemoteSearchResult
 from app.application.dtos.product_dto import (
     ProductListDTO,
     ProductSearchParams,
     SearchMetadataDTO,
+    SearchUnderstandingDTO,
 )
 from app.application.iservices.iai_gateway import IAIGateway
 from app.application.iservices.icatalog_search_service import ICatalogSearchService
@@ -36,11 +39,26 @@ class CatalogSearchService(ICatalogSearchService):
         self._settings = settings
 
     async def search(self, params: ProductSearchParams) -> ProductListDTO:
+        return await self._answer(params, self._gateway.search)
+
+    async def suggest(self, params: ProductSearchParams) -> ProductListDTO:
+        return await self._answer(params, self._gateway.suggest)
+
+    async def interpret(self, params: ProductSearchParams) -> SearchUnderstandingDTO | None:
+        if not self._routes_to_ai(params):
+            return None
+        return await self._gateway.interpret(params)
+
+    async def _answer(
+        self,
+        params: ProductSearchParams,
+        ask: Callable[[ProductSearchParams], Awaitable[RemoteSearchResult | None]],
+    ) -> ProductListDTO:
         if not self._routes_to_ai(params):
             return await self._lexical(params, degraded_reason=None)
 
         # No scope is open across this call — that is the entire point of the split.
-        result = await self._gateway.search(params)
+        result = await ask(params)
         if result is None:
             # Routing was on and the service could not answer: unreachable, slow, erroring, or
             # incoherent. All four are one outage as far as the shopper is concerned, and one
@@ -67,6 +85,10 @@ class CatalogSearchService(ICatalogSearchService):
                 effective_sort=result.effective_sort,
                 inferred_filters=result.inferred_filters,
                 ignored_inferred=result.ignored_inferred,
+                unmatched=result.unmatched,
+                understanding=result.understanding,
+                widening=result.widening,
+                total_is_exact=result.total_is_exact,
                 degraded=result.degraded,
                 degraded_reason=result.degraded_reason,
             ),

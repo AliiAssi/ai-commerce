@@ -67,6 +67,89 @@ class TestContract:
         assert mixed["language"] == "mixed"
 
 
+class TestUnderstanding:
+    async def test_a_result_describes_how_the_query_was_read(self, client, beit_catalog):
+        body = (
+            await client.post(
+                "/search",
+                json={"q": "Soap from Tripoli under $15", "ignore_inferred": ["origin"]},
+                headers=AUTH,
+            )
+        ).json()
+
+        assert body["understanding"]["segments"] == [
+            {"text": "Soap", "names": ["category"]},
+            {"text": " from ", "names": []},
+            {"text": "Tripoli", "names": ["origin"]},
+            {"text": " ", "names": []},
+            {"text": "under $15", "names": ["max_price"]},
+        ]
+        assert body["understanding"]["parts"][1] == {
+            "name": "origin",
+            "value": "tripoli",
+            "label": "Tripoli",
+            "label_ar": "طرابلس",
+            "state": "off",
+        }
+
+    async def test_a_narrow_search_offers_the_condition_that_hides_the_most(
+        self, client, beit_catalog
+    ):
+        narrow = {"q": "soap from Tripoli under $10"}
+        body = (await client.post("/search", json=narrow, headers=AUTH)).json()
+        offer = body["widening"]
+        widened = (
+            await client.post(
+                "/search", json={**narrow, "ignore_inferred": [offer["name"]]}, headers=AUTH
+            )
+        ).json()
+
+        assert offer["extra"] > 0
+        assert widened["total"] == body["total"] + offer["extra"]
+
+
+class TestSuggest:
+    @pytest.mark.parametrize("path", ["/search/suggest", "/search/interpret"])
+    async def test_it_needs_the_internal_key(self, client, path: str):
+        assert (await client.post(path, json={"q": "soap"})).status_code == 401
+
+    async def test_it_answers_like_a_search(self, client, beit_catalog):
+        payload = {"q": "olive oil for frying under $25", "page_size": 4}
+        suggested = await client.post("/search/suggest", json=payload, headers=AUTH)
+        searched = await client.post("/search", json=payload, headers=AUTH)
+
+        assert suggested.status_code == 200
+        assert suggested.json()["product_ids"] == searched.json()["product_ids"]
+        assert suggested.json()["total"] == searched.json()["total"]
+
+    async def test_a_contradictory_range_is_a_validation_error(self, client, beit_catalog):
+        response = await client.post(
+            "/search/suggest", json={"q": "over $50 under $20"}, headers=AUTH
+        )
+
+        assert response.status_code == 422
+
+
+class TestInterpret:
+    async def test_it_returns_only_the_reading(self, client):
+        response = await client.post(
+            "/search/interpret", json={"q": "something sweet from Tripoli"}, headers=AUTH
+        )
+        body = response.json()
+
+        assert response.status_code == 200
+        assert set(body) == {"language", "segments", "parts", "leftover"}
+        assert body["leftover"] == "sweet"
+
+    async def test_a_half_typed_contradiction_is_not_an_error(self, client):
+        response = await client.post(
+            "/search/interpret", json={"q": "over $50 under $20"}, headers=AUTH
+        )
+
+        assert response.status_code == 200
+        assert [part["value"] for part in response.json()["parts"]] == ["50", "20"]
+
+
 class TestModes:
     async def test_an_empty_query_is_browse_and_not_degraded(self, client, beit_catalog):
         body = (await client.post("/search", json={"q": ""}, headers=AUTH)).json()

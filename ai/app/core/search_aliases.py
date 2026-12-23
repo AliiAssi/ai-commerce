@@ -60,6 +60,7 @@ def _build_aliases(node: Any, *, strong: bool) -> list[Alias]:
 class Category:
     slug: str
     label: str
+    label_ar: str
     aliases: tuple[Alias, ...]
 
 
@@ -67,6 +68,7 @@ class Category:
 class Place:
     key: str
     label: str
+    label_ar: str
     origins: tuple[str, ...]
     children: tuple[str, ...]
     aliases: tuple[Alias, ...]
@@ -81,6 +83,13 @@ class PriceLexicon:
     currency_pattern: re.Pattern[str]
 
 
+@dataclass(frozen=True, slots=True)
+class QuietWords:
+    gift: tuple[Alias, ...] = ()
+    whole_country: tuple[Alias, ...] = ()
+    filler: tuple[Alias, ...] = ()
+
+
 class AliasLibrary:
     def __init__(
         self,
@@ -92,6 +101,7 @@ class AliasLibrary:
         price: PriceLexicon,
         availability: tuple[Alias, ...],
         sorts: dict[str, tuple[Alias, ...]],
+        quiet: QuietWords | None = None,
     ) -> None:
         self.version = version
         self.weak_alias_max_extra_tokens = weak_alias_max_extra_tokens
@@ -100,6 +110,7 @@ class AliasLibrary:
         self.price = price
         self.availability = availability
         self.sorts = sorts
+        self.quiet = quiet or QuietWords()
 
     def place(self, key: str) -> Place | None:
         return self.places.get(key)
@@ -108,13 +119,17 @@ class AliasLibrary:
         place = self.places.get(key)
         return () if place is None else place.resolved_origins
 
-    def label_for_place(self, key: str) -> str:
+    def label_for_place(self, key: str, *, arabic: bool = False) -> str:
         place = self.places.get(key)
-        return key if place is None else place.label
+        if place is None:
+            return key
+        return place.label_ar if arabic else place.label
 
-    def label_for_category(self, slug: str) -> str:
+    def label_for_category(self, slug: str, *, arabic: bool = False) -> str:
         category = self.categories.get(slug)
-        return slug if category is None else category.label
+        if category is None:
+            return slug
+        return category.label_ar if arabic else category.label
 
     def validate_against_catalog(
         self, *, category_slugs: Iterable[str], origins: Iterable[str]
@@ -160,12 +175,17 @@ def _resolve_origins(places: dict[str, Place]) -> None:
         place.resolved_origins = tuple(dict.fromkeys(walk(key, set())))
 
 
+def _labels(key: str, node: dict[str, Any]) -> dict[str, str]:
+    label = str(node.get("label", key))
+    return {"label": label, "label_ar": str(node.get("label_ar", label))}
+
+
 def _load_places(raw: dict[str, Any]) -> dict[str, Place]:
     places: dict[str, Place] = {}
     for key, node in (raw or {}).items():
         places[key] = Place(
             key=key,
-            label=str(node.get("label", key)),
+            **_labels(key, node),
             origins=tuple(node.get("origins") or ()),
             children=tuple(node.get("children") or ()),
             aliases=tuple(
@@ -221,7 +241,7 @@ def load_aliases(path: Path = ALIASES_PATH) -> AliasLibrary:
     categories = {
         slug: Category(
             slug=slug,
-            label=str(node.get("label", slug)),
+            **_labels(slug, node),
             aliases=tuple(
                 _build_aliases(node.get("strong"), strong=True)
                 + _build_aliases(node.get("weak"), strong=False)
@@ -253,6 +273,12 @@ def load_aliases(path: Path = ALIASES_PATH) -> AliasLibrary:
             _build_aliases((raw.get("availability") or {}).get("strong"), strong=True)
         ),
         sorts=sorts,
+        quiet=QuietWords(
+            **{
+                name: tuple(_build_aliases(raw.get(name), strong=True))
+                for name in ("gift", "whole_country", "filler")
+            }
+        ),
     )
 
 

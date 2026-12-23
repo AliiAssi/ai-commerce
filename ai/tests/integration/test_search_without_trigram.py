@@ -48,17 +48,12 @@ def reset_capabilities():
 
 async def _search(query: str):
     aliases = container.resolve(AliasLibrary)
-    intent = IntentParser(aliases).parse(query)
+    parser = IntentParser(aliases)
+    intent = parser.parse(query)
     filters = resolve_filters(intent, aliases)
     async with open_scope() as scope:
         return await scope.resolve(ISearchRepository).retrieve(
-            RetrievalRequest(
-                semantic_text=intent.semantic_text,
-                normalized_query=intent.normalized_query,
-                filters=filters,
-                page=1,
-                page_size=10,
-            )
+            RetrievalRequest.of(parser.focus(intent, filters), filters, page_size=10)
         )
 
 

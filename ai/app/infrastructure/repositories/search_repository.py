@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     bindparam,
     case,
+    exists,
     func,
     literal,
     or_,
@@ -27,6 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.application.dtos.search_dto import (
     CatalogLexiconDTO,
     EffectiveFilters,
+    InferredName,
     QueryVectorDTO,
     RetrievalRequest,
     RetrievalResult,
@@ -42,7 +44,7 @@ from app.infrastructure.models.search import SearchDocument, SearchQueryEmbeddin
 
 logger = logging.getLogger(__name__)
 
-RANKER_VERSION = "3"
+RANKER_VERSION = "4"
 
 documents = SearchDocument.__table__
 query_embeddings = SearchQueryEmbedding.__table__
@@ -74,6 +76,10 @@ def trigram_tokens(semantic_text: str) -> list[str]:
     return list(dict.fromkeys(tokens))[:_MAX_TRIGRAM_TOKENS]
 
 
+def _bare(text_column) -> ColumnElement[str]:
+    return func.translate(func.lower(text_column), "'’", "")
+
+
 def lexical_tokens(semantic_text: str) -> list[str]:
     tokens = [_TSQUERY_UNSAFE.sub("", token) for token in tokenize(semantic_text)]
     return list(dict.fromkeys(token for token in tokens if token))
@@ -93,23 +99,27 @@ def _empty(request: RetrievalRequest, *, semantic_used: bool = False) -> Retriev
     )
 
 
+def filter_conditions(filters: EffectiveFilters) -> dict[InferredName, ColumnElement[bool]]:
+    conditions: dict[InferredName, ColumnElement[bool]] = {}
+    if filters.category_slug:
+        conditions["category"] = categories.c.slug == filters.category_slug
+    if filters.origins:
+        conditions["origin"] = products.c.origin.in_(filters.origins)
+    if filters.min_price is not None:
+        conditions["min_price"] = products.c.price >= filters.min_price
+    if filters.max_price is not None:
+        conditions["max_price"] = products.c.price <= filters.max_price
+    if filters.in_stock_only:
+        conditions["in_stock_only"] = products.c.stock > 0
+    return conditions
+
+
 def filtered_products(filters: EffectiveFilters) -> Select:
-    stmt = (
+    return (
         select(products.c.id)
         .select_from(products.join(categories, categories.c.id == products.c.category_id))
-        .where(products.c.is_archived.is_(False))
+        .where(products.c.is_archived.is_(False), *filter_conditions(filters).values())
     )
-    if filters.category_slug:
-        stmt = stmt.where(categories.c.slug == filters.category_slug)
-    if filters.origins:
-        stmt = stmt.where(products.c.origin.in_(filters.origins))
-    if filters.min_price is not None:
-        stmt = stmt.where(products.c.price >= filters.min_price)
-    if filters.max_price is not None:
-        stmt = stmt.where(products.c.price <= filters.max_price)
-    if filters.in_stock_only:
-        stmt = stmt.where(products.c.stock > 0)
-    return stmt
 
 
 @dataclass(slots=True)
@@ -143,6 +153,10 @@ class SearchRepository(ISearchRepository):
             select(func.count()).select_from(stmt.subquery("filtered_count"))
         )
         order = _SORTS.get(request.filters.sort) or _SORTS["newest"]
+        distance = self._distance(request.query_vector) if semantic_used else None
+        if request.filters.sort == "relevance" and distance is not None:
+            stmt = stmt.outerjoin(documents, documents.c.product_id == products.c.id)
+            order = (distance.asc().nulls_last(), *order)
         rows = (
             await self._session.execute(
                 stmt.order_by(*order)
@@ -159,32 +173,74 @@ class SearchRepository(ISearchRepository):
             semantic_used=semantic_used,
         )
 
-    async def _fused(self, request: RetrievalRequest) -> RetrievalResult:
-        settings = self._settings
-        filters = request.filters
+    async def _eligible(self, request: RetrievalRequest, filters: EffectiveFilters):
         filtered = filtered_products(filters).cte("filtered")
 
-        use_documents = self._coverage.ready
-        lex = self._lexical_cte(filtered, request.semantic_text, use_documents=use_documents)
-        sem = await self._semantic_cte(filtered, request.query_vector)
-        semantic_used = sem is not None
+        keywords = request.semantic_text if request.keywords is None else request.keywords
+        lex = self._lexical_cte(filtered, keywords, use_documents=self._coverage.ready)
+        sem = await self._semantic_cte(
+            filtered, request.query_vector, wants_gift=request.wants_gift
+        )
         if lex is None and sem is None:
+            return None, False
+
+        tokens = trigram_tokens(keywords) if self._capabilities.trigram else []
+        trg = self._trigram_cte(filtered, tokens, filters) if tokens else None
+
+        legs = {"sem": sem, "lex": lex, "trg": trg}
+        if sem is None and request.names_category:
+            legs["cat"] = select(filtered.c.id, literal(1).label("rank")).cte("cat")
+
+        fused = self._fuse(legs).cte("fused")
+        eligible = (
+            select(*fused.c)
+            .where(fused.c.score >= self._settings.SEARCH_RELEVANCE_FLOOR)
+            .cte("eligible")
+        )
+        return eligible, sem is not None
+
+    async def totals_without(
+        self, request: RetrievalRequest, names: Sequence[InferredName]
+    ) -> dict[InferredName, int]:
+        conditions = filter_conditions(request.filters)
+        dropped = [name for name in names if name in conditions]
+        if not dropped:
+            return {}
+
+        kept = request.filters.category_slug if "category" not in dropped else None
+        eligible = None
+        if request.semantic_text:
+            eligible, _ = await self._eligible(request, EffectiveFilters(category_slug=kept))
+            if eligible is None:
+                return dict.fromkeys(dropped, 0)
+
+        source = products.join(categories, categories.c.id == products.c.category_id)
+        if eligible is not None:
+            source = source.join(eligible, eligible.c.id == products.c.id)
+        counts = [
+            func.count()
+            .filter(*[condition for other, condition in conditions.items() if other != name])
+            .label(name)
+            if len(conditions) > 1
+            else func.count().label(name)
+            for name in dropped
+        ]
+        row = (
+            await self._session.execute(
+                select(*counts).select_from(source).where(products.c.is_archived.is_(False))
+            )
+        ).one()
+        return dict(zip(dropped, row, strict=True))
+
+    async def _fused(self, request: RetrievalRequest) -> RetrievalResult:
+        filters = request.filters
+        eligible, semantic_used = await self._eligible(request, filters)
+        if eligible is None:
             return (
                 await self._browse(request, semantic_used=semantic_used)
                 if filters.has_filters
                 else _empty(request, semantic_used=semantic_used)
             )
-
-        tokens = trigram_tokens(request.semantic_text) if self._capabilities.trigram else []
-        trg = self._trigram_cte(filtered, tokens, filters) if tokens else None
-
-        legs = {"sem": sem, "lex": lex, "trg": trg}
-        eligible = self._fuse(legs).cte("fused")
-        eligible = (
-            select(*eligible.c)
-            .where(eligible.c.score >= settings.SEARCH_RELEVANCE_FLOOR)
-            .cte("eligible")
-        )
 
         counts = (
             await self._session.execute(
@@ -197,7 +253,7 @@ class SearchRepository(ISearchRepository):
             )
         ).one()
         total, semantic_hits, lexical_hits, trigram_hits = counts
-        if not total:
+        if not (semantic_hits or lexical_hits or trigram_hits):
             return (
                 await self._browse(request, semantic_used=semantic_used)
                 if filters.has_filters
@@ -226,7 +282,7 @@ class SearchRepository(ISearchRepository):
             lexical_hits=lexical_hits,
             trigram_hits=trigram_hits,
             semantic_used=semantic_used,
-            documents_used=use_documents,
+            documents_used=self._coverage.ready,
         )
 
     def _fuse(self, legs: dict[str, object]) -> Select:
@@ -248,11 +304,20 @@ class SearchRepository(ISearchRepository):
             columns.append((leg.c.rank if leg is not None else null_rank).label(f"{name}_rank"))
         return select(*columns).select_from(joined)
 
-    async def _semantic_cte(self, filtered, query_vector: QueryVectorDTO | None):
+    def _distance(self, query_vector: QueryVectorDTO | None) -> ColumnElement[float] | None:
         if query_vector is None or not self._coverage.semantic(query_vector.slot):
             return None
         column = _SLOT_COLUMN.get(query_vector.slot)
         if column is None:
+            return None
+        vector = bindparam("query_vector", value=list(query_vector.values), type_=Vector)
+        return column.cosine_distance(vector)
+
+    async def _semantic_cte(
+        self, filtered, query_vector: QueryVectorDTO | None, *, wants_gift: bool = False
+    ):
+        distance = self._distance(query_vector)
+        if distance is None:
             return None
 
         await self._session.execute(
@@ -266,24 +331,34 @@ class SearchRepository(ISearchRepository):
             },
         )
 
-        vector = bindparam("query_vector", value=list(query_vector.values), type_=Vector)
-        distance = column.cosine_distance(vector)
         similarity = literal(1.0) - distance
-        ranked = (
+        floor = self._settings.SEARCH_SEMANTIC_MIN_SIMILARITY
+        nearest = (
             select(documents.c.product_id.label("id"), similarity.label("score"))
             .select_from(documents.join(filtered, filtered.c.id == documents.c.product_id))
-            .where(
-                column.is_not(None),
-                similarity >= self._settings.SEARCH_SEMANTIC_MIN_SIMILARITY,
-            )
+            .where(distance.is_not(None))
             .order_by(distance.asc(), documents.c.product_id.asc())
-            .limit(self._settings.SEARCH_SEMANTIC_CANDIDATES)
-            .subquery("semantic_ranked")
         )
+        if wants_gift:
+            closest = nearest.limit(self._settings.SEARCH_GIFT_IDEAS).subquery("gift_ideas")
+            within_reach = select(
+                func.least(floor, func.max(closest.c.score) - self._settings.SEARCH_GIFT_MARGIN)
+            ).scalar_subquery()
+            ranked = (
+                select(closest.c.id, closest.c.score)
+                .where(closest.c.score >= within_reach)
+                .subquery("semantic_ranked")
+            )
+        else:
+            ranked = (
+                nearest.where(similarity >= floor)
+                .limit(self._settings.SEARCH_SEMANTIC_CANDIDATES)
+                .subquery("semantic_ranked")
+            )
         return select(ranked.c.id, _tied_rank(ranked).label("rank")).cte("sem")
 
-    def _lexical_cte(self, filtered, semantic_text: str, *, use_documents: bool):
-        tokens = lexical_tokens(semantic_text)
+    def _lexical_cte(self, filtered, keywords: str, *, use_documents: bool):
+        tokens = lexical_tokens(keywords)
         if not tokens:
             return None
         if use_documents:
@@ -350,19 +425,31 @@ class SearchRepository(ISearchRepository):
         )
 
     def _trigram_cte(self, filtered, tokens: list[str], filters: EffectiveFilters):
-        token = func.unnest(
+        word = func.unnest(
             bindparam("trigram_tokens", value=tokens, type_=ARRAY(String))
-        ).column_valued("candidate_token")
+        ).column_valued("candidate_word")
+        misspelt = select(_bare(word).label("token")).where(~self._known_word(word)).cte("misspelt")
+        token = misspelt.c.token
 
-        targets = [func.word_similarity(token, products.c.name)]
+        spelling = products.c.name
         if not filters.origins:
-            targets.append(func.word_similarity(token, func.coalesce(products.c.origin, "")))
-
-        best = targets[0] if len(targets) == 1 else func.greatest(*targets)
-        similarity = select(func.max(best)).scalar_subquery()
-        scored = (
-            select(products.c.id.label("id"), similarity.label("score"))
+            spelling = spelling + " " + func.coalesce(products.c.origin, "")
+        spelt = (
+            select(
+                products.c.id.label("id"),
+                func.regexp_split_to_table(_bare(spelling), "[^[:alnum:]]+").label("word"),
+            )
             .select_from(products.join(filtered, filtered.c.id == products.c.id))
+            .cte("spelt")
+        )
+        likeness = case(
+            (func.starts_with(spelt.c.word, token), 1.0),
+            else_=func.similarity(spelt.c.word, token),
+        )
+        scored = (
+            select(spelt.c.id, func.max(likeness).label("score"))
+            .select_from(spelt.join(misspelt, func.left(spelt.c.word, 1) == func.left(token, 1)))
+            .group_by(spelt.c.id)
             .subquery("trigram_scored")
         )
         ranked = (
@@ -374,12 +461,25 @@ class SearchRepository(ISearchRepository):
         )
         return select(ranked.c.id, _tied_rank(ranked).label("rank")).cte("trg")
 
+    def _known_word(self, word) -> ColumnElement[bool]:
+        if self._coverage.ready:
+            return exists().where(
+                or_(
+                    documents.c.search_vector_en.op("@@")(func.plainto_tsquery("english", word)),
+                    documents.c.search_vector_simple.op("@@")(func.plainto_tsquery("simple", word)),
+                )
+            )
+        return exists().where(
+            products.c.search_vector.op("@@")(func.plainto_tsquery("english", word))
+        )
+
     def _rrf_score(self, present) -> ColumnElement[float]:
         k = self._settings.SEARCH_RRF_K
         weights = {
             "sem": self._settings.SEARCH_RRF_WEIGHT_SEMANTIC,
             "lex": self._settings.SEARCH_RRF_WEIGHT_LEXICAL,
             "trg": self._settings.SEARCH_RRF_WEIGHT_TRIGRAM,
+            "cat": self._settings.SEARCH_RRF_WEIGHT_LEXICAL,
         }
         total: ColumnElement[float] | None = None
         for name, leg in present:

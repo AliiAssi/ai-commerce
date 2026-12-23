@@ -25,6 +25,23 @@ OK_BODY = {
     "effective_sort": "relevance",
     "inferred_filters": {"category": "Olive Oil & Za'atar"},
     "ignored_inferred": [],
+    "unmatched": "",
+    "understanding": {
+        "language": "en",
+        "segments": [{"text": "olive oil", "names": ["category"]}],
+        "parts": [
+            {
+                "name": "category",
+                "value": "olive-oil",
+                "label": "Olive Oil & Za'atar",
+                "label_ar": "زيت الزيتون والزعتر",
+                "state": "on",
+            }
+        ],
+        "leftover": "",
+    },
+    "widening": {"name": "origin", "extra": 3},
+    "total_is_exact": True,
     "degraded": True,
     "degraded_reason": "feature_disabled",
     "parser_version": "1",
@@ -59,6 +76,20 @@ class TestHappyPath:
         assert result is not None
         assert result.product_ids == [3, 1, 2]
         assert result.degraded_reason == "feature_disabled"
+        assert result.understanding is not None
+        assert result.understanding.parts[0].value == "olive-oil"
+        assert result.widening is not None
+        assert (result.widening.name, result.widening.extra) == ("origin", 3)
+
+    async def test_an_answer_from_before_the_understanding_existed_still_parses(self):
+        added = {"unmatched", "understanding", "widening", "total_is_exact"}
+        older = {key: value for key, value in OK_BODY.items() if key not in added}
+
+        result = await _gateway(lambda r: httpx.Response(200, json=older)).search(_params())
+
+        assert result is not None
+        assert result.understanding is None
+        assert result.total_is_exact is True
 
     async def test_the_internal_key_is_attached(self):
         def handler(request: httpx.Request) -> httpx.Response:
@@ -107,6 +138,35 @@ class TestHappyPath:
             return httpx.Response(200, json=OK_BODY)
 
         await _gateway(handler).search(_params())
+
+
+class TestSuggestAndInterpret:
+    async def test_suggestions_come_from_their_own_endpoint(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/search/suggest"
+            assert json.loads(request.content)["page_size"] == 4
+            return httpx.Response(200, json=OK_BODY)
+
+        result = await _gateway(handler).suggest(_params(page_size=4))
+
+        assert result is not None
+        assert result.product_ids == [3, 1, 2]
+
+    async def test_an_interpretation_is_only_the_reading(self):
+        def handler(request: httpx.Request) -> httpx.Response:
+            assert request.url.path == "/search/interpret"
+            return httpx.Response(200, json=OK_BODY["understanding"])
+
+        reading = await _gateway(handler).interpret(_params())
+
+        assert reading is not None
+        assert reading.segments[0].names == ["category"]
+
+    @pytest.mark.parametrize("method", ["suggest", "interpret"])
+    async def test_an_outage_is_none_for_both(self, method: str):
+        gateway = _gateway(lambda r: httpx.Response(503, json={}))
+
+        assert await getattr(gateway, method)(_params()) is None
 
 
 class TestDegradesToNone:
