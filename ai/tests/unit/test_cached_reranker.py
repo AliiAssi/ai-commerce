@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Sequence
+
+import pytest
 
 from app.application.dtos.search_dto import SearchIntent
 from app.application.rerank.cached_reranker import CachedReranker
@@ -54,8 +57,32 @@ class Clock:
         return self.now
 
 
-def cached(inner: IReranker, *, ttl: float = 60, max_entries: int = 8, clock=None):
-    return CachedReranker(inner, ttl_seconds=ttl, max_entries=max_entries, clock=clock or Clock())
+class HeldReranker(CountingReranker):
+    def __init__(self, outcome: str = RERANK_APPLIED) -> None:
+        super().__init__(outcome)
+        self.release = asyncio.Event()
+
+    async def rerank(
+        self, intent: SearchIntent, candidates: Sequence[RerankCandidate], *, window: int
+    ) -> RerankResult:
+        result = await super().rerank(intent, candidates, window=window)
+        await self.release.wait()
+        return result
+
+
+def cached(inner: IReranker, *, ttl: float = 60, max_entries: int = 8, wait: float = 5, clock=None):
+    return CachedReranker(
+        inner,
+        ttl_seconds=ttl,
+        max_entries=max_entries,
+        wait_seconds=wait,
+        clock=clock or Clock(),
+    )
+
+
+async def answer_arrives(reranker: CachedReranker, inner: HeldReranker) -> None:
+    inner.release.set()
+    await asyncio.gather(*reranker._pending.values())
 
 
 class TestTheRerankCache:
@@ -113,6 +140,15 @@ class TestTheRerankCache:
 
         assert inner.calls == 2
 
+    async def test_a_zero_ttl_remembers_nothing(self):
+        inner = CountingReranker()
+        reranker = cached(inner, ttl=0)
+
+        await reranker.rerank(intent(), [OIL, SOAP], window=30)
+        await reranker.rerank(intent(), [OIL, SOAP], window=30)
+
+        assert inner.calls == 2
+
     async def test_the_least_recently_used_entry_is_evicted_first(self):
         inner = CountingReranker()
         reranker = cached(inner, max_entries=2)
@@ -136,3 +172,74 @@ class TestTheRerankCache:
         second = await reranker.rerank(intent(), [OIL, SOAP], window=30)
 
         assert second.product_ids == [2, 1]
+
+
+class TestALateAnswer:
+    async def test_the_search_goes_ahead_in_the_order_it_had(self):
+        reranker = cached(HeldReranker(), wait=0.01)
+
+        result = await reranker.rerank(intent(), [OIL, SOAP], window=30)
+
+        assert result.outcome == RERANK_UNAVAILABLE
+        assert result.product_ids == [1, 2]
+        assert result.version == "counting-1"
+
+    async def test_it_is_kept_for_the_next_search(self):
+        inner = HeldReranker()
+        reranker = cached(inner, wait=0.01)
+        await reranker.rerank(intent(), [OIL, SOAP], window=30)
+        await answer_arrives(reranker, inner)
+
+        result = await reranker.rerank(intent(), [OIL, SOAP], window=30)
+
+        assert result.outcome == RERANK_APPLIED
+        assert result.product_ids == [2, 1]
+        assert inner.calls == 1
+
+    async def test_a_late_failure_is_not_kept(self):
+        inner = HeldReranker(outcome=RERANK_UNAVAILABLE)
+        reranker = cached(inner, wait=0.01)
+        await reranker.rerank(intent(), [OIL, SOAP], window=30)
+        await answer_arrives(reranker, inner)
+
+        await reranker.rerank(intent(), [OIL, SOAP], window=30)
+
+        assert inner.calls == 2
+
+    async def test_the_same_search_meanwhile_shares_the_call(self):
+        inner = HeldReranker()
+        reranker = cached(inner)
+        searches = [
+            asyncio.create_task(reranker.rerank(intent(), [OIL, SOAP], window=30)) for _ in range(3)
+        ]
+        await asyncio.sleep(0)
+        await answer_arrives(reranker, inner)
+
+        first, *others = await asyncio.gather(*searches)
+        first.product_ids.append(99)
+
+        assert inner.calls == 1
+        assert [other.product_ids for other in others] == [[2, 1], [2, 1]]
+
+    async def test_a_shopper_who_leaves_does_not_stop_the_call(self):
+        inner = HeldReranker()
+        reranker = cached(inner)
+        search = asyncio.create_task(reranker.rerank(intent(), [OIL, SOAP], window=30))
+        await asyncio.sleep(0)
+        search.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await search
+        await answer_arrives(reranker, inner)
+
+        result = await reranker.rerank(intent(), [OIL, SOAP], window=30)
+
+        assert result.product_ids == [2, 1]
+        assert inner.calls == 1
+
+    async def test_nothing_is_left_behind_once_it_has_arrived(self):
+        inner = HeldReranker()
+        reranker = cached(inner, wait=0.01)
+        await reranker.rerank(intent(), [OIL, SOAP], window=30)
+        await answer_arrives(reranker, inner)
+
+        assert reranker._pending == {}

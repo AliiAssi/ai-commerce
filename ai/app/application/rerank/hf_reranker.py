@@ -26,7 +26,7 @@ class HuggingFaceReranker(ScoringReranker):
                 "Authorization": f"Bearer {settings.RERANKER_API_KEY}",
                 "Accept": "application/json",
             },
-            timeout=httpx.Timeout(settings.RERANKER_TIMEOUT_SECONDS),
+            timeout=httpx.Timeout(settings.RERANKER_LATE_ANSWER_SECONDS),
         )
 
     @property

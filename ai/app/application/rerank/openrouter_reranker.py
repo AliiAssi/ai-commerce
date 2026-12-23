@@ -35,7 +35,7 @@ class OpenRouterReranker(ScoringReranker):
                 "HTTP-Referer": _REFERER,
                 "X-OpenRouter-Title": _TITLE,
             },
-            timeout=httpx.Timeout(settings.RERANKER_TIMEOUT_SECONDS),
+            timeout=httpx.Timeout(settings.RERANKER_LATE_ANSWER_SECONDS),
         )
 
     @property

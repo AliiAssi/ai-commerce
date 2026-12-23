@@ -100,6 +100,12 @@ def test_the_reranker_timeout_has_to_be_a_usable_duration():
             make(RERANKER_TIMEOUT_SECONDS=bad)
 
 
+def test_a_search_waits_about_a_second_and_the_call_may_run_on():
+    settings = make()
+    assert settings.RERANKER_TIMEOUT_SECONDS <= 1.0
+    assert settings.RERANKER_LATE_ANSWER_SECONDS > settings.RERANKER_TIMEOUT_SECONDS
+
+
 def test_the_reranker_timeout_stays_well_under_the_chat_timeout():
     settings = make()
     assert settings.RERANKER_TIMEOUT_SECONDS < settings.LLM_TIMEOUT_SECONDS

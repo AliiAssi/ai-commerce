@@ -35,7 +35,7 @@ class GeminiReranker(ScoringReranker):
         self._client = client or httpx.AsyncClient(
             base_url=settings.RERANKER_HOST or "https://generativelanguage.googleapis.com",
             headers={"x-goog-api-key": settings.RERANKER_API_KEY},
-            timeout=httpx.Timeout(settings.RERANKER_TIMEOUT_SECONDS),
+            timeout=httpx.Timeout(settings.RERANKER_LATE_ANSWER_SECONDS),
         )
 
     @property

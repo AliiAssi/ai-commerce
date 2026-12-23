@@ -44,6 +44,8 @@ def classify_http_error(exc: Exception, body: str = "") -> str:
             return ERROR_QUOTA_EXHAUSTED
         return ERROR_UNAUTHORIZED
     if status == 400:
+        if "api_key_invalid" in haystack:
+            return ERROR_UNAUTHORIZED
         return ERROR_UNAVAILABLE if "degraded function" in haystack else ERROR_BAD_REQUEST
     if status == 404:
         return ERROR_MODEL_NOT_FOUND

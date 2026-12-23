@@ -98,6 +98,7 @@ async def main() -> None:
     if not settings.RERANKER_PROVIDER:
         sys.exit("FATAL: no RERANKER_PROVIDER configured; there is nothing to calibrate against.")
 
+    settings.RERANKER_TIMEOUT_SECONDS = settings.RERANKER_LATE_ANSWER_SECONDS
     configure(container, settings)
     aliases = load_aliases_or_exit()
     parser = IntentParser(aliases)

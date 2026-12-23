@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import logging
 import time
@@ -7,7 +8,12 @@ from collections import OrderedDict
 from collections.abc import Callable, Sequence
 
 from app.application.dtos.search_dto import SearchIntent
-from app.application.rerank.ireranker import IReranker, RerankCandidate, RerankResult
+from app.application.rerank.ireranker import (
+    RERANK_UNAVAILABLE,
+    IReranker,
+    RerankCandidate,
+    RerankResult,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,13 +40,16 @@ class CachedReranker(IReranker):
         *,
         ttl_seconds: float,
         max_entries: int,
+        wait_seconds: float,
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._inner = inner
         self._ttl = ttl_seconds
         self._max_entries = max_entries
+        self._wait = wait_seconds
         self._clock = clock
         self._entries: OrderedDict[str, tuple[float, RerankResult]] = OrderedDict()
+        self._pending: dict[str, asyncio.Task[RerankResult]] = {}
 
     @property
     def version(self) -> str:
@@ -63,6 +72,36 @@ class CachedReranker(IReranker):
             )
             return _copy(cached)
 
+        pending = self._pending.get(key)
+        if pending is None:
+            pending = asyncio.create_task(self._ask(key, intent, candidates, window=window))
+            self._pending[key] = pending
+            pending.add_done_callback(lambda _: self._pending.pop(key, None))
+
+        done, _ = await asyncio.wait({pending}, timeout=self._wait)
+        if not done:
+            logger.info(
+                "rerank q=%r not answered by %s within %.1fs; a late answer is kept for the "
+                "next search",
+                intent.original_query,
+                self.version,
+                self._wait,
+            )
+            return RerankResult(
+                [candidate.product_id for candidate in candidates],
+                outcome=RERANK_UNAVAILABLE,
+                version=self.version,
+            )
+        return _copy(pending.result())
+
+    async def _ask(
+        self,
+        key: str,
+        intent: SearchIntent,
+        candidates: Sequence[RerankCandidate],
+        *,
+        window: int,
+    ) -> RerankResult:
         result = await self._inner.rerank(intent, candidates, window=window)
         if result.applied:
             self._put(key, result)

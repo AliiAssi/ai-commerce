@@ -83,7 +83,10 @@ class Settings(DatabaseSettings):
     RERANKER_API_KEY: str = ""
     RERANKER_MODEL: str = ""
     RERANKER_TOP_K: int = Field(default=30, ge=20, le=50)
-    RERANKER_TIMEOUT_SECONDS: float = Field(default=5.0, gt=0, le=30.0)
+    # A search waits this long for the order; the call itself may run on to
+    # RERANKER_LATE_ANSWER_SECONDS, and its answer is cached for the next search.
+    RERANKER_TIMEOUT_SECONDS: float = Field(default=1.0, gt=0, le=30.0)
+    RERANKER_LATE_ANSWER_SECONDS: float = Field(default=10.0, gt=0, le=60.0)
 
     RERANKER_FALLBACK_PROVIDER: str = ""
     RERANKER_FALLBACK_HOST: str = ""
@@ -94,6 +97,9 @@ class Settings(DatabaseSettings):
     RERANKER_BREAKER_RESET_SECONDS: float = Field(default=30.0, gt=0)
 
     RERANKER_QUOTA_COOLDOWN_SECONDS: float = Field(default=900.0, gt=0)
+
+    RERANKER_OUTAGE_FAILURES: int = Field(default=5, ge=1)
+    RERANKER_OUTAGE_SECONDS: float = Field(default=900.0, gt=0)
 
     # Calibrated against gemini-3.5-flash-lite, which rates 0-10 and treats 0-2 as unrelated.
     # Re-run scripts/calibrate_cutoff.py after changing RERANKER_MODEL: floors do not transfer.

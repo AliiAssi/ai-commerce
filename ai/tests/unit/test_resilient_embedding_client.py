@@ -84,6 +84,18 @@ class TestCircuitBreaker:
         assert client.is_open
         assert len(inner.query_calls) == calls_before, "an open circuit still called the provider"
 
+    async def test_opening_it_is_logged_as_a_warning(self, caplog):
+        inner = FakeEmbeddingClient(fail_with=EmbeddingError("down", code=ERROR_UNAUTHORIZED))
+        client = wrap(inner, EMBEDDING_BREAKER_FAILURES=2)
+
+        for _ in range(2):
+            with pytest.raises(EmbeddingError):
+                await client.embed_query("olive oil")
+
+        warnings = [r.getMessage() for r in caplog.records if r.levelname == "WARNING"]
+        assert len(warnings) == 1
+        assert "embedding circuit opened" in warnings[0]
+
     async def test_the_circuit_probes_and_closes_on_its_own(self):
         inner = FakeEmbeddingClient(
             fail_with=EmbeddingError("down", code=ERROR_UNAUTHORIZED), fail_times=2

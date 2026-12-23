@@ -20,12 +20,19 @@ _BACKOFF_SECONDS = (0.25, 0.75)
 
 class CircuitBreaker:
     def __init__(
-        self, *, threshold: int, reset_seconds: float, name: str, kind: str = "embedding"
+        self,
+        *,
+        threshold: int,
+        reset_seconds: float,
+        name: str,
+        kind: str = "embedding",
+        opened_level: int = logging.WARNING,
     ) -> None:
         self._threshold = threshold
         self._reset_seconds = reset_seconds
         self._name = name
         self._kind = kind
+        self._opened_level = opened_level
         self._failures = 0
         self._opened_at: float | None = None
         self._open_seconds = reset_seconds
@@ -46,7 +53,8 @@ class CircuitBreaker:
     def record_failure(self, *, trip_immediately: bool = False) -> None:
         self._failures = self._threshold if trip_immediately else self._failures + 1
         if self._failures >= self._threshold and self._opened_at is None:
-            logger.warning(
+            logger.log(
+                self._opened_level,
                 "%s circuit opened for %s after %d consecutive failures; "
                 "search degrades until it recovers",
                 self._kind,

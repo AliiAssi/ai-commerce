@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import logging
+
 import httpx
 import pytest
 
@@ -14,6 +16,7 @@ from app.application.rerank.ireranker import (
     ERROR_QUOTA_EXHAUSTED,
     ERROR_RATE_LIMITED,
     ERROR_UNAUTHORIZED,
+    ERROR_UNAVAILABLE,
     RERANK_APPLIED,
     RERANK_SKIPPED,
     RERANK_UNAVAILABLE,
@@ -425,6 +428,7 @@ class TestErrorClassification:
             (429, '{"quotaId":"GenerateRequestsPerDayPerProject"}', ERROR_QUOTA_EXHAUSTED),
             (429, "Rate limit exceeded: free-models-per-day", ERROR_QUOTA_EXHAUSTED),
             (400, "", ERROR_BAD_REQUEST),
+            (400, '{"error":{"details":[{"reason":"API_KEY_INVALID"}]}}', ERROR_UNAUTHORIZED),
             (400, "DEGRADED function cannot be invoked", "provider_unavailable"),
             (404, '{"error":{"message":"No endpoints found"}}', ERROR_MODEL_NOT_FOUND),
             (503, "", "provider_unavailable"),
@@ -537,10 +541,128 @@ class TestResilience:
                 await asyncio.sleep(5)
                 raise AssertionError("should have been abandoned")
 
-        wrapped = ResilientReranker(_Slow(), settings(RERANKER_TIMEOUT_SECONDS=0.05))
+        wrapped = ResilientReranker(_Slow(), settings(RERANKER_LATE_ANSWER_SECONDS=0.05))
         result = await wrapped.rerank(intent(), [MOLASSES, BASKET], window=30)
         assert result.outcome == RERANK_UNAVAILABLE
         assert result.product_ids == [MOLASSES.product_id, BASKET.product_id]
+
+
+class _Scripted:
+    version = "scripted-1"
+
+    def __init__(self) -> None:
+        self.failure: str | None = None
+
+    async def rerank(self, intent, candidates, *, window):
+        if self.failure:
+            raise RerankError("failed", code=self.failure)
+        outcome = RERANK_APPLIED if len(candidates) > 1 else RERANK_SKIPPED
+        return RerankResult([c.product_id for c in candidates], outcome=outcome)
+
+
+class TestWhatIsWorthAnAlert:
+    """Discord gets everything logged at WARNING or above."""
+
+    @pytest.fixture
+    def alerts(self, caplog):
+        caplog.set_level(logging.INFO)
+        return lambda: [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+
+    @pytest.fixture
+    def provider(self):
+        return _Scripted()
+
+    @pytest.fixture
+    def search(self, provider):
+        now = 0.0
+        wrapped = ResilientReranker(
+            provider,
+            settings(RERANKER_BREAKER_FAILURES=100, RERANKER_QUOTA_COOLDOWN_SECONDS=1e-9),
+            clock=lambda: now,
+        )
+
+        async def at(minute: float, failure: str | None = None, goods=(MOLASSES, BASKET)):
+            nonlocal now
+            now = minute * 60
+            provider.failure = failure
+            return await wrapped.rerank(intent(), goods, window=30)
+
+        return at
+
+    async def test_a_busy_spell_is_not(self, search, alerts):
+        for minute in range(15):
+            await search(minute, ERROR_UNAVAILABLE)
+            await search(minute, ERROR_RATE_LIMITED)
+            await search(minute, ERROR_MALFORMED)
+        assert alerts() == []
+
+    async def test_pausing_after_three_failures_is_not(self, provider, alerts):
+        wrapped = ResilientReranker(provider, settings())
+        provider.failure = ERROR_UNAVAILABLE
+        for _ in range(4):
+            await wrapped.rerank(intent(), [MOLASSES, BASKET], window=30)
+        assert wrapped.is_open
+        assert alerts() == []
+
+    async def test_a_provider_that_stays_down_is_once(self, search, alerts):
+        for minute in range(0, 60, 5):
+            await search(minute, ERROR_UNAVAILABLE)
+        assert alerts() == [
+            "reranker scripted-1 has not answered for 20 min (5 tries in a row); "
+            "searches keep their normal order until it does"
+        ]
+
+    async def test_a_few_failures_hours_apart_are_not(self, search, alerts):
+        for hour in range(4):
+            await search(hour * 60, ERROR_UNAVAILABLE)
+        assert alerts() == []
+
+    async def test_one_answer_starts_the_count_again(self, search, alerts):
+        for minute in range(0, 60, 2):
+            await search(minute, ERROR_UNAVAILABLE if minute % 10 else None)
+        assert alerts() == []
+
+    async def test_a_search_with_nothing_to_order_is_no_sign_of_recovery(self, search, alerts):
+        for minute in range(0, 30, 2):
+            await search(minute, ERROR_UNAVAILABLE)
+            await search(minute + 1, goods=[MOLASSES])
+        assert len(alerts()) == 1
+
+    @pytest.mark.parametrize(
+        ("problem", "message"),
+        [
+            (ERROR_QUOTA_EXHAUSTED, "used up its allowance"),
+            (ERROR_UNAUTHORIZED, "check RERANKER_API_KEY"),
+            (ERROR_MODEL_NOT_FOUND, "check RERANKER_MODEL"),
+        ],
+    )
+    async def test_a_problem_only_the_owner_can_fix_is_at_once_and_once(
+        self, search, alerts, problem, message
+    ):
+        await search(0, problem)
+        assert len(alerts()) == 1
+        assert message in alerts()[0]
+
+        for minute in range(15, 120, 15):
+            await search(minute, problem)
+        assert len(alerts()) == 1
+
+        await search(120)
+        await search(121, problem)
+        assert len(alerts()) == 2
+
+    async def test_a_refused_key_is_even_during_an_outage(self, search, alerts):
+        for minute in range(0, 30, 5):
+            await search(minute, ERROR_UNAVAILABLE)
+        await search(31, ERROR_UNAUTHORIZED)
+        assert len(alerts()) == 2
+        assert "RERANKER_API_KEY" in alerts()[1]
+
+    async def test_a_refused_key_stops_the_calls(self, provider):
+        wrapped = ResilientReranker(provider, settings())
+        provider.failure = ERROR_UNAUTHORIZED
+        await wrapped.rerank(intent(), [MOLASSES, BASKET], window=30)
+        assert wrapped.is_open
 
 
 class TestTheRegistryWiring:
@@ -554,11 +676,29 @@ class TestTheRegistryWiring:
         assert isinstance(built._inner, ResilientReranker)
         assert built.version == "openrouter:nvidia/llama-nemotron-rerank-vl-1b-v2:free"
 
-    def test_a_zero_cache_ttl_leaves_the_cache_out(self):
+    @pytest.mark.parametrize("ttl", [0, 3600])
+    def test_a_search_waits_no_longer_than_the_timeout_with_or_without_a_cache(self, ttl):
         built = _build_reranker(
-            settings(RERANKER_PROVIDER="openrouter", SEARCH_RERANK_CACHE_TTL_SECONDS=0)
+            settings(
+                RERANKER_PROVIDER="openrouter",
+                RERANKER_TIMEOUT_SECONDS=0.5,
+                SEARCH_RERANK_CACHE_TTL_SECONDS=ttl,
+            )
         )
-        assert isinstance(built, ResilientReranker)
+        assert isinstance(built, CachedReranker)
+        assert built._wait == 0.5
+
+    @pytest.mark.parametrize("provider", ["gemini", "openrouter", "huggingface"])
+    def test_the_call_itself_may_outlast_the_wait(self, provider):
+        built = _build_reranker(
+            settings(
+                RERANKER_PROVIDER=provider,
+                RERANKER_TIMEOUT_SECONDS=1,
+                RERANKER_LATE_ANSWER_SECONDS=9,
+            )
+        )
+        assert built._inner._timeout == 9
+        assert built._inner._inner._client.timeout == httpx.Timeout(9)
 
     def test_gemini_is_a_known_provider(self):
         built = _build_reranker(

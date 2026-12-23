@@ -35,6 +35,8 @@ if TEST_DATABASE_URL:
             "RERANKER_FALLBACK_API_KEY",
         ):
             os.environ[name] = ""
+    else:
+        os.environ["RERANKER_TIMEOUT_SECONDS"] = os.environ["RERANKER_LATE_ANSWER_SECONDS"] = "10"
 
 
 @pytest.fixture(scope="session")

@@ -70,8 +70,8 @@ class Settings(DatabaseSettings):
     # to end: when this expires the gateway returns None and web serves its own lexical results,
     # which is a real quality drop rather than a formality. It therefore has to exceed everything
     # the AI service may spend — query embedding (2 s cap, ~434 ms p50) plus retrieval plus
-    # RERANKER_TIMEOUT_SECONDS, which is 5 s. Set below that and raising the reranker's budget
-    # buys nothing: the gateway would abandon the request before the reranker ever answered.
+    # RERANKER_TIMEOUT_SECONDS. Set below that and raising the reranker's budget buys nothing:
+    # the gateway would abandon the request before the reranker ever answered.
     SEARCH_TIMEOUT_SECONDS: float = Field(default=8.0, gt=0)
 
     @model_validator(mode="after")

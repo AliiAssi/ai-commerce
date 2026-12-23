@@ -150,12 +150,11 @@ def _build_reranker(settings: Settings, prompts: PromptLibrary | None = None) ->
             slot="fallback",
         )
         reranker = RerankerChain(reranker, fallback)
-    if not settings.SEARCH_RERANK_CACHE_TTL_SECONDS:
-        return reranker
     return CachedReranker(
         reranker,
         ttl_seconds=settings.SEARCH_RERANK_CACHE_TTL_SECONDS,
         max_entries=settings.SEARCH_RERANK_CACHE_MAX_ENTRIES,
+        wait_seconds=settings.RERANKER_TIMEOUT_SECONDS,
     )
 
 
