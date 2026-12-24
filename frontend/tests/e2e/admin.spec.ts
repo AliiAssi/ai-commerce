@@ -101,11 +101,9 @@ test.describe("admin", () => {
     await expect(page).toHaveURL(/\/admin\/products\/\d+\/edit/);
     await expect(page.getByRole("heading", { name: `Edit: ${name}` })).toBeVisible();
 
-    await page.goto(`/admin/products?q=${encodeURIComponent(name)}&status=archived`);
-    await page.locator("tbody tr").first().getByRole("button", { name: "Unarchive" }).click();
-    await expect(
-      page.locator("tbody tr").first().getByRole("button", { name: "Archive" }),
-    ).toBeVisible();
+    await page.goto(`/admin/products?q=${encodeURIComponent(name)}`);
+    await row.getByRole("button", { name: "Unarchive" }).click();
+    await expect(row.getByRole("button", { name: "Archive", exact: true })).toBeVisible();
   });
 
   test("creating a product adds it to the catalog and the audit log", async ({ page }) => {
@@ -129,10 +127,18 @@ test.describe("admin", () => {
 
   test("advancing an order moves it through its lifecycle", async ({ page }) => {
     await loginAs(page, ADMIN.email, ADMIN.password);
-    await page.goto("/admin/orders?status=paid");
+    // a shipped order leaves the Paid tab, so follow it on the one that lists every status
+    await page.goto("/admin/orders");
 
-    const row = page.locator("tbody tr").first();
-    await expect(row.getByRole("button", { name: "Mark shipped" })).toBeVisible();
+    const rows = page.locator("tbody tr");
+    const markShipped = page.getByRole("button", { name: "Mark shipped" });
+    const number = await rows
+      .filter({ has: markShipped })
+      .first()
+      .locator("td")
+      .first()
+      .innerText();
+    const row = rows.filter({ has: page.getByRole("cell", { name: number, exact: true }) });
     await row.getByRole("button", { name: "Mark shipped" }).click();
 
     // the row re-renders from the action's response, without a page reload
