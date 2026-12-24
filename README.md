@@ -1,7 +1,20 @@
-# ai-commerce
+# BEIT (بيت)
 
-An ecommerce storefront with a built-in AI shopping assistant, split into three independent
-services:
+[![CI](https://github.com/AliiAssi/ai-commerce/actions/workflows/ci.yml/badge.svg)](https://github.com/AliiAssi/ai-commerce/actions/workflows/ci.yml)
+[![Deploy](https://github.com/AliiAssi/ai-commerce/actions/workflows/deploy.yml/badge.svg)](https://github.com/AliiAssi/ai-commerce/actions/workflows/deploy.yml)
+
+A storefront for Lebanese goods with Arabic and English search, an AI shopping assistant, and an
+MCP server that lets outside agents query the same store.
+
+**[Live demo](https://beit-lebanon.vercel.app/)** (payments are simulated, so nothing is charged)
+
+| Home | Arabic search |
+|---|---|
+| ![BEIT home page with a 3D map of Lebanon](docs/images/beit-home.jpg) | ![Search results for olive oil in Arabic](docs/images/beit-arabic-search.jpg) |
+
+## Architecture
+
+Three independent services:
 
 - **[`frontend/`](frontend/README.md)** — the user interface. Next.js 16 (App Router), React 19,
   Tailwind v4. Storefront, cart and checkout, account, admin, and the assistant widget. The
@@ -24,11 +37,26 @@ The API's address and the token never reach the browser, so there is no CORS any
 repo. `ai/` never faces the browser at all, never sees more of a customer's data than their
 own orders, and its credentials stay inside `web/`.
 
-Built with Next.js, FastAPI, SQLAlchemy, OpenRouter and Postgres. Deploying to Render and
-Vercel is supported but optional — everything runs locally against any Postgres.
+Built with Next.js, FastAPI, SQLAlchemy, OpenRouter and Postgres with pgvector. Everything also
+runs locally.
 
 The catalog ships seeded with demo data: real Lebanese goods (olive oil, ceramics, textiles
 and more) standing in for a real catalog.
+
+## Search
+
+Shoppers can type in Arabic or English, with typos or a price limit ("soap from Tripoli under
+$15"). A query goes through these steps:
+
+1. The text is normalized and parsed into filters such as category, origin and price.
+2. Postgres full-text search, fuzzy spelling matches (pg_trgm) and Gemini embeddings (pgvector)
+   each return candidates.
+3. Reciprocal rank fusion merges the lists into one ranking.
+4. An optional reranker reorders the top results. It has a one-second limit, so a slow or
+   unavailable reranker never blocks a search.
+
+The code is in [`ai/app/application/search`](ai/app/application/search) and
+[`ai/app/application/rerank`](ai/app/application/rerank).
 
 ## Run locally
 
@@ -78,5 +106,13 @@ The end-to-end suite is the one that catches the bugs the others structurally ca
 stands up the API, because `next build` prerenders real product pages and the Playwright suite
 drives a real browser — so a broken prerender or a broken flow fails the PR, not the deploy.
 
-[.github/workflows/keep-warm.yml](.github/workflows/keep-warm.yml) pings both Python services
-every five hours to blunt Render's free-tier cold starts.
+## Deployment
+
+The frontend runs on Vercel, the two Python services on a Google Cloud VM behind nginx, and the
+database on Supabase. All three are described in OpenTofu under
+[`infra/terraform`](infra/terraform).
+
+[.github/workflows/deploy.yml](.github/workflows/deploy.yml) starts when CI passes on `main`. It
+deploys the backend first and publishes the frontend only once the backend is healthy. If a
+health check fails, [`infra/deploy/deploy.sh`](infra/deploy/deploy.sh) returns the VM to the
+previous release (database migrations are not reverted).
