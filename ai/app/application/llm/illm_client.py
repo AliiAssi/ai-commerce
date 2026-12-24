@@ -15,5 +15,9 @@ class ILLMClient(ABC):
 
     @abstractmethod
     def stream(
-        self, messages: list[LLMMessageDTO], tools: list[dict[str, Any]] | None = None
+        self,
+        messages: list[LLMMessageDTO],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        require_tool: bool = False,
     ) -> AsyncIterator[LLMStreamEventDTO]: ...

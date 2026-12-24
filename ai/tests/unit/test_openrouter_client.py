@@ -11,6 +11,7 @@ from app.core.config import Settings
 from app.core.exceptions import LLMUnavailableError
 
 MESSAGES = [LLMMessageDTO(role="user", content="hi")]
+TOOLS = [{"type": "function", "function": {"name": "search_products"}}]
 
 
 def _settings(**overrides) -> Settings:
@@ -169,6 +170,23 @@ async def test_a_tool_round_trip_is_encoded_in_the_openai_shape() -> None:
         "tool_call_id": "call_9",
         "name": "get_product",
     }
+
+
+@pytest.mark.parametrize(
+    ("tools", "require_tool", "expected"),
+    [(TOOLS, True, "required"), (TOOLS, False, None), (None, True, None)],
+)
+async def test_a_tool_call_is_demanded_only_when_asked_for(tools, require_tool, expected) -> None:
+    seen: dict = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.update(json.loads(request.content))
+        return httpx.Response(200, content=_sse({"choices": [{"delta": {"content": "hi"}}]}))
+
+    async for _ in _client(handler).stream(MESSAGES, tools, require_tool=require_tool):
+        pass
+
+    assert seen.get("tool_choice") == expected
 
 
 async def test_stream_yields_tokens_then_assembled_tool_calls_then_done() -> None:

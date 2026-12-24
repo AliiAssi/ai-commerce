@@ -257,6 +257,7 @@ class FakeLLMClient(ILLMClient):
     def __init__(self, script: list[FakeTurn]) -> None:
         self._script = list(script)
         self.calls: list[list[LLMMessageDTO]] = []
+        self.required: list[bool] = []
 
     def _next(self, messages: list[LLMMessageDTO]) -> FakeTurn:
         self.calls.append(list(messages))
@@ -273,8 +274,13 @@ class FakeLLMClient(ILLMClient):
         )
 
     async def stream(
-        self, messages: list[LLMMessageDTO], tools: list[dict[str, Any]] | None = None
+        self,
+        messages: list[LLMMessageDTO],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        require_tool: bool = False,
     ) -> AsyncIterator[LLMStreamEventDTO]:
+        self.required.append(require_tool)
         turn = self._next(messages)
         for call in turn.tool_calls:
             yield LLMStreamEventDTO(type="tool_call", tool_call=call)

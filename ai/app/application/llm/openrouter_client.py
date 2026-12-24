@@ -97,16 +97,21 @@ class OpenRouterClient(ILLMClient):
         )
 
     async def stream(
-        self, messages: list[LLMMessageDTO], tools: list[dict[str, Any]] | None = None
+        self,
+        messages: list[LLMMessageDTO],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        require_tool: bool = False,
     ) -> AsyncIterator[LLMStreamEventDTO]:
         started = time.perf_counter()
         pending: dict[int, dict[str, Any]] = {}
         usage_raw: dict[str, Any] | None = None
         served_by = self._model
+        payload = self._payload(messages, tools, stream=True)
+        if tools and require_tool:
+            payload["tool_choice"] = "required"
         try:
-            async with self._client.stream(
-                "POST", _CHAT_PATH, json=self._payload(messages, tools, stream=True)
-            ) as response:
+            async with self._client.stream("POST", _CHAT_PATH, json=payload) as response:
                 if response.is_error:
                     body = (await response.aread()).decode("utf-8", errors="replace")
                     raise _status_error(response.status_code, body)

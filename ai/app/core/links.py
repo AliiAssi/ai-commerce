@@ -54,6 +54,11 @@ def search_ref(
     return "search:" + urlencode({k: v for k, v in params.items() if v})
 
 
+def leading_ref(text: str) -> str:
+    match = _REF.match(text)
+    return match[0] if match else ""
+
+
 def ref_kind(ref: str) -> str | None:
     match = _REF.fullmatch(ref)
     return None if match is None else ref.partition(":")[0]

@@ -42,7 +42,7 @@ class BrokenLLM:
     async def chat(self, messages, tools=None):
         raise LLMUnavailableError("down", retryable=True)
 
-    async def stream(self, messages, tools=None):
+    async def stream(self, messages, tools=None, *, require_tool=False):
         raise LLMUnavailableError("down", retryable=True)
         yield  # pragma: no cover - makes this an async generator
 
@@ -51,7 +51,7 @@ class QuotaExhaustedLLM:
     async def chat(self, messages, tools=None):
         raise LLMUnavailableError("402", quota_exhausted=True)
 
-    async def stream(self, messages, tools=None):
+    async def stream(self, messages, tools=None, *, require_tool=False):
         raise LLMUnavailableError("402", quota_exhausted=True)
         yield  # pragma: no cover - makes this an async generator
 
@@ -310,19 +310,81 @@ async def test_a_bold_name_followed_by_a_bare_ref_still_gets_its_link_and_card()
     assert f"**[{honey.name}](product:{honey.id})**" in stored[1].content
 
 
-async def test_refs_from_an_earlier_turn_are_not_evidence() -> None:
+async def test_a_reply_that_invents_products_is_dropped_and_asked_again_with_a_tool() -> None:
+    products = FakeProductReadRepository()
+    honey = products.seed("Mountain Wildflower Honey", price="24.00")
+    llm = FakeLLMClient(
+        [
+            answer_turn("Here are gifts: **Linen Handkerchiefs** - $28.00 - softens with washing."),
+            tool_turn("search_products", max_price=50),
+            answer_turn(f"**{honey.name}** - $24.00 - Raw honey."),
+        ]
+    )
+    service, chat = _build(llm, products=products)
+    session = await service.resolve_session(None, None)
+
+    events = await _collect(service, session, "Recommend a gift under $50")
+
+    shown = "".join(e.text or "" for e in events if e.type == "token")
+    assert "Handkerchiefs" not in shown
+    assert f"**[{honey.name}](/products/{honey.id}?" in shown
+    assert llm.required == [False, True, False]
+    assert any(e.type == "products" for e in events)
+    stored = await chat.list_messages(session.id)
+    assert "Handkerchiefs" not in stored[1].content
+
+
+async def test_a_ref_from_an_earlier_turn_is_looked_up_again() -> None:
     products = FakeProductReadRepository()
     tent = products.seed("Alpha Tent")
-    llm = FakeLLMClient([answer_turn(f"The [Alpha Tent](product:{tent.id}) again.")])
+    cited = answer_turn(f"The [Alpha Tent](product:{tent.id}) again.")
+    llm = FakeLLMClient([cited, tool_turn("get_product", product_id=tent.id), cited])
     service, _ = _build(llm, products=products)
     session = await service.resolve_session(None, None)
 
     events = await _collect(service, session, "that tent again")
 
+    assert events[0].type == "tool"
     shown = "".join(e.text or "" for e in events if e.type == "token")
-    assert "/products/" not in shown
-    assert "Alpha Tent" in shown
-    assert not any(e.type == "products" for e in events)
+    assert shown.count("Alpha Tent") == 1
+    assert f"/products/{tent.id}?" in shown
+
+
+async def test_an_invented_answer_saved_earlier_is_kept_from_the_model() -> None:
+    from app.application.dtos.chat_dto import ChatMessageDTO
+
+    llm = FakeLLMClient([answer_turn("Hello again")])
+    service, chat = _build(llm)
+    session = await service.resolve_session(None, None)
+    searched = [{"name": "search_products", "arguments": {}}]
+    await chat.append_messages(
+        session.id,
+        [
+            ChatMessageDTO(role="user", content="a gift"),
+            ChatMessageDTO(role="assistant", content="Honey - $24.00", tool_calls=searched),
+            ChatMessageDTO(role="user", content="another gift"),
+            ChatMessageDTO(role="assistant", content="Spice Blend - $18.00"),
+            ChatMessageDTO(role="user", content="thanks"),
+            ChatMessageDTO(role="assistant", content="You are welcome"),
+        ],
+    )
+
+    await _collect(service, session, "hi")
+
+    sent = [m.content for m in llm.calls[0] if m.role != "system"]
+    assert sent == ["a gift", "Honey - $24.00", "thanks", "You are welcome", "hi"]
+
+
+async def test_invented_products_are_never_shown_even_when_the_model_insists() -> None:
+    llm = FakeLLMClient([answer_turn("**Linen Handkerchiefs** - $28.00") for _ in range(5)])
+    service, chat = _build(llm)
+    session = await service.resolve_session(None, None)
+
+    events = await _collect(service, session, "Recommend a gift under $50")
+
+    assert [e.type for e in events] == ["error"]
+    assert len(llm.calls) == 2
+    assert await chat.count_messages(session.id) == 0
 
 
 async def test_category_and_order_refs_resolve_when_a_tool_returned_them() -> None:

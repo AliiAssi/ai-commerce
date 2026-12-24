@@ -3,17 +3,32 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 
-from app.core.links import ref_kind
+from app.core.links import leading_ref
 
 _MAX_HOLD = 300
-_START = re.compile(r"!?\[|!$|\*\*|\*$")
+_START = re.compile(r"!?\[|!$|\*\*|\*$|\(|\b(?=[pcos])")
 _LINK = re.compile(r"(!?)\[([^\[\]\n]*)\]\(([^()\s]*)\)")
 _PARTIAL = re.compile(r"!?\[[^\[\]\n]*(?:\](?:\([^()\s]*)?)?")
-_BARE = re.compile(r"\[([^\[\]\s]+)\]")
+_KINDS = ("product:", "category:", "order:", "search:")
+_CLOSERS = {"[": "]", "(": ")"}
 _BOLD = re.compile(r"\*\*([^*\n]+)\*\*")
 _TYPOGRAPHY = str.maketrans(
     {"\u2018": "'", "\u2019": "'", "\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u202f": " "}
 )
+
+
+def _bare_ref(text: str) -> tuple[str, int, bool]:
+    closer = _CLOSERS.get(text[0], "")
+    ref = leading_ref(text[len(closer) :])
+    end = len(closer) + len(ref)
+    if not ref or not text.startswith(closer, end):
+        return "", 0, False
+    return ref, end + len(closer), bool(closer)
+
+
+def _may_be_ref(text: str) -> bool:
+    body = text[1:] if text[0] in _CLOSERS else text
+    return any(kind.startswith(body) for kind in _KINDS) or leading_ref(body) == body
 
 
 def _key(name: str) -> str:
@@ -84,11 +99,12 @@ class LinkRewriter:
             if not final and len(buffer) < _MAX_HOLD and self._may_complete(buffer):
                 break
 
-            if (match := _BARE.match(buffer)) and ref_kind(match[1]):
-                name = self._names.get(match[1])
-                if name and match[1] not in self._linked:
-                    link(name, match[1])
-                buffer = buffer[match.end() :]
+            ref, end, wrapped = _bare_ref(buffer)
+            if ref and (wrapped or ref in self._names):
+                name = self._names.get(ref)
+                if name and ref not in self._linked:
+                    link(name, ref)
+                buffer = buffer[end:]
                 continue
 
             literal = 2 if buffer.startswith(("![", "**")) else 1
@@ -100,7 +116,7 @@ class LinkRewriter:
 
     def _may_complete(self, buffer: str) -> bool:
         if not buffer.startswith("*"):
-            return buffer == "!" or _PARTIAL.fullmatch(buffer) is not None
+            return buffer == "!" or _PARTIAL.fullmatch(buffer) is not None or _may_be_ref(buffer)
         if buffer in ("*", "**"):
             return bool(self._refs)
         name = _key(buffer[2:])

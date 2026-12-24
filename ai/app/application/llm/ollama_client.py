@@ -69,7 +69,11 @@ class OllamaClient(ILLMClient):
         )
 
     async def stream(
-        self, messages: list[LLMMessageDTO], tools: list[dict[str, Any]] | None = None
+        self,
+        messages: list[LLMMessageDTO],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        require_tool: bool = False,
     ) -> AsyncIterator[LLMStreamEventDTO]:
         started = time.perf_counter()
         try:

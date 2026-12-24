@@ -29,6 +29,7 @@ class ScriptedInner(ILLMClient):
         self._stream = list(stream_outcomes or [])
         self.chat_attempts = 0
         self.stream_attempts = 0
+        self.required: list[bool] = []
 
     async def chat(self, messages, tools=None) -> LLMReplyDTO:
         self.chat_attempts += 1
@@ -37,8 +38,11 @@ class ScriptedInner(ILLMClient):
             raise outcome
         return outcome
 
-    async def stream(self, messages, tools=None) -> AsyncIterator[LLMStreamEventDTO]:
+    async def stream(
+        self, messages, tools=None, *, require_tool=False
+    ) -> AsyncIterator[LLMStreamEventDTO]:
         self.stream_attempts += 1
+        self.required.append(require_tool)
         outcome = self._stream.pop(0)
         for item in outcome:
             if isinstance(item, Exception):
@@ -93,3 +97,13 @@ async def test_stream_does_not_retry_after_first_event() -> None:
     with pytest.raises(LLMUnavailableError):
         _ = [e async for e in _resilient(inner).stream(MESSAGES)]
     assert inner.stream_attempts == 1
+
+
+async def test_a_demanded_tool_call_is_still_demanded_on_retry() -> None:
+    done = LLMStreamEventDTO(type="done")
+    inner = ScriptedInner(stream_outcomes=[[LLMUnavailableError("503", retryable=True)], [done]])
+
+    events = [e async for e in _resilient(inner).stream(MESSAGES, require_tool=True)]
+
+    assert events == [done]
+    assert inner.required == [True, True]

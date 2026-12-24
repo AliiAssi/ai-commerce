@@ -33,12 +33,16 @@ class ResilientLLMClient(ILLMClient):
         raise LLMUnavailableError("LLM provider unavailable")
 
     async def stream(
-        self, messages: list[LLMMessageDTO], tools: list[dict[str, Any]] | None = None
+        self,
+        messages: list[LLMMessageDTO],
+        tools: list[dict[str, Any]] | None = None,
+        *,
+        require_tool: bool = False,
     ) -> AsyncIterator[LLMStreamEventDTO]:
         for attempt in range(self._max_attempts):
             yielded = False
             try:
-                async for event in self._inner.stream(messages, tools):
+                async for event in self._inner.stream(messages, tools, require_tool=require_tool):
                     yielded = True
                     yield event
                 return

@@ -4,7 +4,9 @@ import json
 import logging
 import uuid
 from collections.abc import AsyncIterator
+from contextlib import aclosing
 
+from app.application.chat.grounding import states_store_facts
 from app.application.chat.link_rewriter import LinkRewriter
 from app.application.chat.turn_references import TurnReferences
 from app.application.dtos.chat_dto import ChatMessageDTO, ChatSessionDTO, ChatStreamEventDTO
@@ -88,22 +90,50 @@ class ChatService(IChatService):
         prompt_tokens = 0
         completion_tokens = 0
         references = TurnReferences()
+        reminded = False
 
         try:
             for _ in range(self._settings.MAX_TOOL_ITERATIONS + 1):
                 text_parts: list[str] = []
                 tool_calls: list[LLMToolCallDTO] = []
+                held: list[str] = []
+                ungrounded = False
                 rewriter = LinkRewriter(references.resolve, references.names)
-                async for event in self._llm.stream(llm_messages, tools):
-                    if event.type == "token" and event.text:
-                        text_parts.append(event.text)
-                        if shown := rewriter.feed(event.text):
-                            yield ChatStreamEventDTO(type="token", text=shown)
-                    elif event.type == "tool_call" and event.tool_call:
-                        tool_calls.append(event.tool_call)
-                    elif event.type == "done" and event.usage:
-                        prompt_tokens += event.usage.prompt_tokens
-                        completion_tokens += event.usage.completion_tokens
+                stream = self._llm.stream(
+                    llm_messages, tools, require_tool=reminded and not calls_made
+                )
+                async with aclosing(stream):
+                    async for event in stream:
+                        if event.type == "token" and event.text:
+                            text_parts.append(event.text)
+                            shown = rewriter.feed(event.text)
+                            if not calls_made:
+                                held.append(shown)
+                                if states_store_facts("".join(text_parts), message):
+                                    ungrounded = True
+                                    break
+                            elif shown:
+                                yield ChatStreamEventDTO(type="token", text=shown)
+                        elif event.type == "tool_call" and event.tool_call:
+                            tool_calls.append(event.tool_call)
+                        elif event.type == "done" and event.usage:
+                            prompt_tokens += event.usage.prompt_tokens
+                            completion_tokens += event.usage.completion_tokens
+
+                if ungrounded:
+                    if reminded:
+                        raise AgentLoopLimitError("quoted store facts without calling a tool")
+                    logger.info("reply quoted store facts without a tool call; asking again")
+                    reminded = True
+                    llm_messages.append(
+                        LLMMessageDTO(
+                            role="system", content=self._prompts.render("chat.tool_reminder")
+                        )
+                    )
+                    continue
+
+                for shown in filter(None, held):
+                    yield ChatStreamEventDTO(type="token", text=shown)
                 if shown := rewriter.flush():
                     yield ChatStreamEventDTO(type="token", text=shown)
 
@@ -177,6 +207,13 @@ class ChatService(IChatService):
             )
         ]
         for stored in history:
+            if (
+                stored.role == "assistant"
+                and not stored.tool_calls
+                and states_store_facts(stored.content, messages[-1].content)
+            ):
+                messages.pop()
+                continue
             messages.append(LLMMessageDTO(role=stored.role, content=stored.content))
         messages.append(LLMMessageDTO(role="user", content=message))
         return messages

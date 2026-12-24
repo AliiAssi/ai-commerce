@@ -96,6 +96,20 @@ def test_an_overlong_bracket_is_released_rather_than_stalling_the_stream() -> No
         ("**Za'atar, $9** [product:12]", "**Za'atar, $9** [Wild Za'atar](product:12)"),
         ("From **Pantry**[category:pantry]", "From **[Pantry](category:pantry)**"),
         ("Gone[product:99] and[search:q=x].", "Gone and."),
+        (
+            "**Wild Za'atar** - $9.00.(product:12)\nNext",
+            "**[Wild Za'atar](product:12)** - $9.00.\nNext",
+        ),
+        ("Try (product:12).", "Try [Wild Za'atar](product:12)."),
+        (
+            "Try product:12, or category:pantry",
+            "Try [Wild Za'atar](product:12), or [Pantry](category:pantry)",
+        ),
+        (
+            "**Pantry**: our product: soap (set of 3)",
+            "**[Pantry](category:pantry)**: our product: soap (set of 3)",
+        ),
+        ("See product:123 and category:Other", "See product:123 and category:Other"),
         ("**Wild** and **bold** * 2 ** 3 **", "**Wild** and **bold** * 2 ** 3 **"),
         ("**Wild Za'atar", "**Wild Za'atar"),
         ("See [product:abc] and [note].", "See [product:abc] and [note]."),
