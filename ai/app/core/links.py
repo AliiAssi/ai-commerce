@@ -14,6 +14,8 @@ _REF = re.compile(
     r"|search:(?P<query>[A-Za-z0-9%+=&._~-]*)"
 )
 
+_PRODUCT_LINK = re.compile(r"\]\(product:([1-9]\d{0,9})\)")
+
 _DEFAULT_SORT = {True: "relevance", False: "newest"}
 
 
@@ -52,6 +54,10 @@ def search_ref(
         "sort": "" if sort == _DEFAULT_SORT[has_query] else sort,
     }
     return "search:" + urlencode({k: v for k, v in params.items() if v})
+
+
+def linked_product_ids(text: str) -> list[int]:
+    return [int(product_id) for product_id in _PRODUCT_LINK.findall(text)]
 
 
 def leading_ref(text: str) -> str:

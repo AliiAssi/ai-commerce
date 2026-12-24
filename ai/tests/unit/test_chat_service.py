@@ -375,6 +375,31 @@ async def test_an_invented_answer_saved_earlier_is_kept_from_the_model() -> None
     assert sent == ["a gift", "Honey - $24.00", "thanks", "You are welcome", "hi"]
 
 
+async def test_a_product_recommended_earlier_is_linked_when_this_search_misses_it() -> None:
+    products = FakeProductReadRepository()
+    zaatar = products.seed("Wild Mountain Za'atar", price="14.50")
+    honey = products.seed("Mountain Wildflower Honey", price="24.00")
+    llm = FakeLLMClient(
+        [
+            tool_turn("search_products", query="za'atar"),
+            answer_turn(f"[{zaatar.name}](product:{zaatar.id}) - $14.50"),
+            tool_turn("search_products", query="honey"),
+            answer_turn(f"**{zaatar.name}** - $14.50 and **{honey.name}** - $24.00"),
+        ]
+    )
+    service, _ = _build(llm, products=products)
+    session = await service.resolve_session(None, None)
+    await _collect(service, session, "a gift")
+
+    events = await _collect(service, session, "a gift")
+
+    shown = "".join(e.text or "" for e in events if e.type == "token")
+    assert f"**[{zaatar.name}](/products/{zaatar.id}?" in shown
+    assert f"**[{honey.name}](/products/{honey.id}?" in shown
+    cards = next(e for e in events if e.type == "products")
+    assert [c.id for c in cards.products] == [zaatar.id, honey.id]
+
+
 async def test_invented_products_are_never_shown_even_when_the_model_insists() -> None:
     llm = FakeLLMClient([answer_turn("**Linen Handkerchiefs** - $28.00") for _ in range(5)])
     service, chat = _build(llm)

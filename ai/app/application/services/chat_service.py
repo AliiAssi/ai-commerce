@@ -25,8 +25,10 @@ from app.core.exceptions import (
     SessionNotFoundError,
     ToolExecutionError,
 )
+from app.core.links import linked_product_ids
 from app.core.prompts import PromptLibrary
 from app.infrastructure.irepositories.ichat_repository import IChatRepository
+from app.infrastructure.irepositories.iproduct_read_repository import IProductReadRepository
 
 logger = logging.getLogger(__name__)
 
@@ -90,6 +92,7 @@ class ChatService(IChatService):
         prompt_tokens = 0
         completion_tokens = 0
         references = TurnReferences()
+        references.collect(await self._recall_products(history))
         reminded = False
 
         try:
@@ -198,6 +201,19 @@ class ChatService(IChatService):
             if await repo.count_messages(session_id) >= self._settings.MAX_MESSAGES_PER_SESSION:
                 raise _SessionFull
             return await repo.list_messages(session_id)
+
+    async def _recall_products(self, history: list[ChatMessageDTO]) -> list[dict]:
+        ids = {
+            product_id
+            for stored in history
+            if stored.role == "assistant"
+            for product_id in linked_product_ids(stored.content)
+        }
+        if not ids:
+            return []
+        async with self._scope_factory() as scope:
+            products = await scope.resolve(IProductReadRepository).by_ids(sorted(ids))
+        return [product.model_dump(mode="json") for product in products]
 
     def _initial_messages(self, history: list[ChatMessageDTO], message: str) -> list[LLMMessageDTO]:
         messages = [
