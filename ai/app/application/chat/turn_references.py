@@ -8,7 +8,7 @@ from app.core.links import category_ref, ref_kind, ref_path, tracked
 
 class TurnReferences:
     def __init__(self) -> None:
-        self._known: set[str] = set()
+        self.names: dict[str, str] = {}
         self._products: dict[int, dict[str, Any]] = {}
         self._searches: list[tuple[str, int, list[int]]] = []
         self._cited: list[int] = []
@@ -17,7 +17,7 @@ class TurnReferences:
         self._walk(result)
 
     def resolve(self, ref: str) -> str | None:
-        if ref not in self._known:
+        if ref not in self.names:
             return None
         path = ref_path(ref)
         if path is None:
@@ -59,11 +59,11 @@ class TurnReferences:
         if kind is None:
             return found
 
-        self._known.add(ref)
+        self.names[ref] = f"#{ref.partition(':')[2]}" if kind == "order" else node.get("name") or ""
         if kind == "product":
             self._products[node["id"]] = node
             if node.get("category_slug"):
-                self._known.add(category_ref(node["category_slug"]))
+                self.names[category_ref(node["category_slug"])] = node.get("category") or ""
             found.append(node["id"])
         elif kind == "search":
             self._searches.append((ref, int(node.get("total") or 0), found))

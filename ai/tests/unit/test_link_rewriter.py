@@ -5,10 +5,11 @@ import pytest
 from app.application.chat.link_rewriter import LinkRewriter
 
 KNOWN = {"product:12": "/products/12", "category:pantry": "/catalog?category=pantry"}
+NAMES = {"product:12": "Wild Za'atar", "category:pantry": "Pantry", "search:q=x": ""}
 
 
-def _run(chunks: list[str]) -> tuple[str, str]:
-    rewriter = LinkRewriter(KNOWN.get)
+def _run(chunks: list[str], names: dict[str, str] | None = None) -> tuple[str, str]:
+    rewriter = LinkRewriter(KNOWN.get, names)
     shown = "".join(rewriter.feed(chunk) for chunk in chunks) + rewriter.flush()
     return shown, rewriter.canonical
 
@@ -80,3 +81,39 @@ def test_an_overlong_bracket_is_released_rather_than_stalling_the_stream() -> No
     shown = rewriter.feed("[" + "x" * 400)
 
     assert shown == "[" + "x" * 400
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            "- **Wild Za'atar** - $9.00 - Hand-picked.[product:12]\n- Next",
+            "- **[Wild Za'atar](product:12)** - $9.00 - Hand-picked.\n- Next",
+        ),
+        ("**wild Za\u2019atar** is good", "**[wild Za\u2019atar](product:12)** is good"),
+        ("**[Wild Za'atar](product:12)** - $9.00", "**[Wild Za'atar](product:12)** - $9.00"),
+        ("Our za'atar: [product:12].", "Our za'atar: [Wild Za'atar](product:12)."),
+        ("**Za'atar, $9** [product:12]", "**Za'atar, $9** [Wild Za'atar](product:12)"),
+        ("From **Pantry**[category:pantry]", "From **[Pantry](category:pantry)**"),
+        ("Gone[product:99] and[search:q=x].", "Gone and."),
+        ("**Wild** and **bold** * 2 ** 3 **", "**Wild** and **bold** * 2 ** 3 **"),
+        ("**Wild Za'atar", "**Wild Za'atar"),
+        ("See [product:abc] and [note].", "See [product:abc] and [note]."),
+    ],
+)
+def test_bold_names_and_bare_refs_become_links_however_the_stream_is_split(
+    text: str, expected: str
+) -> None:
+    for chunks in _every_split(text):
+        shown, canonical = _run(chunks, NAMES)
+        assert canonical == expected
+        assert shown == expected.replace("](product:12)", "](/products/12)").replace(
+            "](category:pantry)", "](/catalog?category=pantry)"
+        )
+
+
+def test_bold_text_is_held_only_while_it_could_be_a_known_name() -> None:
+    rewriter = LinkRewriter(KNOWN.get, NAMES)
+
+    assert rewriter.feed("**Wild Z") == ""
+    assert rewriter.feed("ebra") == "**Wild Zebra"

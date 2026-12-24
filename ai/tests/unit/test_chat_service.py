@@ -287,6 +287,29 @@ async def test_cited_products_become_links_and_cards_and_persist_as_refs() -> No
     assert "999" not in stored[1].content
 
 
+async def test_a_bold_name_followed_by_a_bare_ref_still_gets_its_link_and_card() -> None:
+    products = FakeProductReadRepository()
+    honey = products.seed("Mountain Wildflower Honey", price="24.00")
+    llm = FakeLLMClient(
+        [
+            tool_turn("search_products", query="honey"),
+            answer_turn(f"**{honey.name}** - $24.00 - Raw honey. [product:{honey.id}]"),
+        ]
+    )
+    service, chat = _build(llm, products=products)
+    session = await service.resolve_session(None, None)
+
+    events = await _collect(service, session, "a gift under $50")
+
+    shown = "".join(e.text or "" for e in events if e.type == "token")
+    assert f"**[{honey.name}](/products/{honey.id}?utm_source=assistant" in shown
+    assert "[product:" not in shown
+    cards = next(e for e in events if e.type == "products")
+    assert [c.id for c in cards.products] == [honey.id]
+    stored = await chat.list_messages(session.id)
+    assert f"**[{honey.name}](product:{honey.id})**" in stored[1].content
+
+
 async def test_refs_from_an_earlier_turn_are_not_evidence() -> None:
     products = FakeProductReadRepository()
     tent = products.seed("Alpha Tent")

@@ -1,23 +1,33 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
+
+from app.core.links import ref_kind
 
 _MAX_HOLD = 300
+_START = re.compile(r"!?\[|!$|\*\*|\*$")
 _LINK = re.compile(r"(!?)\[([^\[\]\n]*)\]\(([^()\s]*)\)")
 _PARTIAL = re.compile(r"!?\[[^\[\]\n]*(?:\](?:\([^()\s]*)?)?")
+_BARE = re.compile(r"\[([^\[\]\s]+)\]")
+_BOLD = re.compile(r"\*\*([^*\n]+)\*\*")
+_TYPOGRAPHY = str.maketrans(
+    {"\u2018": "'", "\u2019": "'", "\u2010": "-", "\u2011": "-", "\u00a0": " ", "\u202f": " "}
+)
 
 
-def _candidate(text: str) -> int:
-    start = text.find("[")
-    if start > 0 and text[start - 1] == "!":
-        return start - 1
-    return start
+def _key(name: str) -> str:
+    return name.translate(_TYPOGRAPHY).casefold()
 
 
 class LinkRewriter:
-    def __init__(self, resolve: Callable[[str], str | None]) -> None:
+    def __init__(
+        self, resolve: Callable[[str], str | None], names: Mapping[str, str] | None = None
+    ) -> None:
         self._resolve = resolve
+        self._names = names or {}
+        self._refs = {_key(name): ref for ref, name in self._names.items() if name}
+        self._linked: set[str] = set()
         self._pending = ""
         self._canonical: list[str] = []
 
@@ -39,38 +49,59 @@ class LinkRewriter:
             display.append(shown)
             self._canonical.append(shown if kept is None else kept)
 
+        def link(label: str, ref: str, wrap: str = "") -> bool:
+            href = self._resolve(ref)
+            if not href:
+                return False
+            self._linked.add(ref)
+            emit(f"{wrap}[{label}]({href}){wrap}", f"{wrap}[{label}]({ref}){wrap}")
+            return True
+
         buffer = self._pending
         while buffer:
-            start = _candidate(buffer)
-            if start == -1:
-                if not final and buffer.endswith("!"):
-                    emit(buffer[:-1])
-                    buffer = "!"
-                else:
-                    emit(buffer)
-                    buffer = ""
+            start = _START.search(buffer)
+            if start is None:
+                emit(buffer)
+                buffer = ""
                 break
 
-            emit(buffer[:start])
-            buffer = buffer[start:]
+            emit(buffer[: start.start()])
+            buffer = buffer[start.start() :]
 
-            match = _LINK.match(buffer)
-            if match:
+            if match := _LINK.match(buffer):
                 image, label, target = match.groups()
-                href = None if image else self._resolve(target)
-                if href:
-                    emit(f"[{label}]({href})", f"[{label}]({target})")
-                else:
+                if image or not link(label, target):
                     emit(label)
                 buffer = buffer[match.end() :]
                 continue
 
-            if not final and len(buffer) < _MAX_HOLD and _PARTIAL.fullmatch(buffer):
+            if (match := _BOLD.match(buffer)) and (ref := self._refs.get(_key(match[1]))):
+                if not link(match[1], ref, wrap="**"):
+                    emit(match[0])
+                buffer = buffer[match.end() :]
+                continue
+
+            if not final and len(buffer) < _MAX_HOLD and self._may_complete(buffer):
                 break
 
-            literal = 2 if buffer.startswith("![") else 1
+            if (match := _BARE.match(buffer)) and ref_kind(match[1]):
+                name = self._names.get(match[1])
+                if name and match[1] not in self._linked:
+                    link(name, match[1])
+                buffer = buffer[match.end() :]
+                continue
+
+            literal = 2 if buffer.startswith(("![", "**")) else 1
             emit(buffer[:literal])
             buffer = buffer[literal:]
 
         self._pending = buffer
         return "".join(display)
+
+    def _may_complete(self, buffer: str) -> bool:
+        if not buffer.startswith("*"):
+            return buffer == "!" or _PARTIAL.fullmatch(buffer) is not None
+        if buffer in ("*", "**"):
+            return bool(self._refs)
+        name = _key(buffer[2:])
+        return any(f"{known}**".startswith(name) for known in self._refs)

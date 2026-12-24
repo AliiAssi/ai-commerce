@@ -93,7 +93,7 @@ class ChatService(IChatService):
             for _ in range(self._settings.MAX_TOOL_ITERATIONS + 1):
                 text_parts: list[str] = []
                 tool_calls: list[LLMToolCallDTO] = []
-                rewriter = LinkRewriter(references.resolve)
+                rewriter = LinkRewriter(references.resolve, references.names)
                 async for event in self._llm.stream(llm_messages, tools):
                     if event.type == "token" and event.text:
                         text_parts.append(event.text)
